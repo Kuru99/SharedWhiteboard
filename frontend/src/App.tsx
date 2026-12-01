@@ -56,6 +56,7 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [tutorialOpen, setTutorialOpen] = useState(false)
   const [selectedBoardTitle, setSelectedBoardTitle] = useState('')
+  const [boardUrlCopied, setBoardUrlCopied] = useState(false)
 
   // 招待URLの処理
   const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(null)
@@ -146,6 +147,53 @@ function App() {
     if (window.innerWidth <= 900) setSidebarOpen(false)
   }, [])
 
+  useEffect(() => {
+    const boardId = new URLSearchParams(window.location.search).get('boardId')
+    if (!boardId) return
+
+    ;(async () => {
+      try {
+        const apiHost = getApiHost()
+        const res = await fetch(`${apiHost}/api/boards/info?boardId=${encodeURIComponent(boardId)}`)
+        if (!res.ok) {
+          console.error('Failed to load board from URL:', res.status)
+          return
+        }
+        const board = await res.json()
+        await handleBoardSelect(
+          board.id,
+          board.visibility === 'private' ? 'private' : 'public',
+          board.title,
+        )
+      } catch (e) {
+        console.error('Failed to load board from URL:', e)
+      }
+    })()
+  }, [handleBoardSelect])
+
+  const copyBoardUrl = async () => {
+    const boardUrl = `${window.location.origin}${window.location.pathname}?boardId=${encodeURIComponent(selectedBoardId)}`
+    try {
+      if (!navigator.clipboard) throw new Error('Clipboard API is unavailable')
+      await navigator.clipboard.writeText(boardUrl)
+    } catch {
+      const input = document.createElement('textarea')
+      input.value = boardUrl
+      input.style.position = 'fixed'
+      input.style.opacity = '0'
+      document.body.appendChild(input)
+      input.select()
+      const copied = document.execCommand('copy')
+      document.body.removeChild(input)
+      if (!copied) {
+        alert('URLをコピーできませんでした。')
+        return
+      }
+    }
+    setBoardUrlCopied(true)
+    window.setTimeout(() => setBoardUrlCopied(false), 2000)
+  }
+
   const handleJoinSuccess = useCallback((boardId: string, token: string, role: 'editor' | 'viewer') => {
     setAccessToken(boardId, token)
     setCurrentRole(role)
@@ -210,6 +258,15 @@ function App() {
               title="招待リンクを共有"
             >
               🔗 招待
+            </button>
+          )}
+          {selectedBoardId && selectedBoardVisibility === 'public' && (
+            <button
+              className="invite-header-btn"
+              onClick={copyBoardUrl}
+              title="ボードのURLをコピー"
+            >
+              {boardUrlCopied ? '✓ コピー済み' : '🔗 ボードのURLをコピー'}
             </button>
           )}
           <button
