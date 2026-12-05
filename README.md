@@ -18,7 +18,7 @@
 | フロントエンド | React、TypeScript、Vite |
 | バックエンド | Go |
 | リアルタイム通信 | WebSocket |
-| データ共有 | Redis Pub/Sub |
+| データベース | Redis Pub/Sub |
 | 開発・実行環境 | Docker、Docker Compose |
 | フロントエンドの公開先 | GitHub Pages |
 | バックエンドの公開先 | Render |
