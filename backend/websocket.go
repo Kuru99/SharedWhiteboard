@@ -135,19 +135,8 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// 閲覧者は描画メッセージを送れない
-		if role == RoleViewer {
-			var data map[string]interface{}
-			if err := json.Unmarshal(msg, &data); err == nil {
-				msgType, _ := data["type"].(string)
-
-				if msgType == "draw_step" ||
-					msgType == "text" ||
-					msgType == "clear" {
-					// 閲覧者の描画操作は無視
-					continue
-				}
-			}
+		if !canSendMessage(role, msg) {
+			continue
 		}
 
 		// 正常なメッセージだけ状態ストアを更新
@@ -158,6 +147,32 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("Redis publish error: %v", err)
 		}
+	}
+}
+
+func canSendMessage(role Role, msg []byte) bool {
+	if role == RoleEditor {
+		return true
+	}
+
+	if role != RoleViewer {
+		return true
+	}
+
+	var data map[string]interface{}
+	if err := json.Unmarshal(msg, &data); err != nil {
+		return false
+	}
+	if data == nil {
+		return false
+	}
+
+	msgType, _ := data["type"].(string)
+	switch msgType {
+	case "draw_step", "text", "clear", "undo":
+		return false
+	default:
+		return true
 	}
 }
 

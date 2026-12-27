@@ -142,3 +142,72 @@ func TestRemoveBoardClient(t *testing.T) {
 		t.Fatal("board entry was not removed after its last client disconnected")
 	}
 }
+
+func TestCanSendMessage(t *testing.T) {
+	tests := []struct {
+		name string
+		role Role
+		msg  string
+		want bool
+	}{
+		{name: "Editorがdraw_stepを送信できる", role: RoleEditor, msg: `{"type":"draw_step"}`, want: true},
+		{name: "Editorがtextを送信できる", role: RoleEditor, msg: `{"type":"text"}`, want: true},
+		{name: "Editorがclearを送信できる", role: RoleEditor, msg: `{"type":"clear"}`, want: true},
+		{name: "Editorがundoを送信できる", role: RoleEditor, msg: `{"type":"undo"}`, want: true},
+		{name: "Editorがroleを送信できる", role: RoleEditor, msg: `{"type":"role"}`, want: true},
+		{name: "Editorが未知のtypeを送信できる", role: RoleEditor, msg: `{"type":"unknown"}`, want: true},
+		{name: "Editorがtypeなしを送信できる", role: RoleEditor, msg: `{}`, want: true},
+		{name: "Editorが不正なJSONを送信できる", role: RoleEditor, msg: `{"type":`, want: true},
+		{name: "Viewerはdraw_stepを送信できない", role: RoleViewer, msg: `{"type":"draw_step"}`, want: false},
+		{name: "Viewerはtextを送信できない", role: RoleViewer, msg: `{"type":"text"}`, want: false},
+		{name: "Viewerはclearを送信できない", role: RoleViewer, msg: `{"type":"clear"}`, want: false},
+		{name: "Viewerはundoを送信できない", role: RoleViewer, msg: `{"type":"undo"}`, want: false},
+		{name: "Viewerはroleを送信できる", role: RoleViewer, msg: `{"type":"role"}`, want: true},
+		{name: "Viewerは未知のtypeを送信できる", role: RoleViewer, msg: `{"type":"unknown"}`, want: true},
+		{name: "Viewerはtypeなしを送信できる", role: RoleViewer, msg: `{}`, want: true},
+		{name: "Viewerは不正なJSONを送信できない", role: RoleViewer, msg: `{"type":`, want: false},
+		{name: "Viewerはオブジェクト以外のJSONを送信できない", role: RoleViewer, msg: `null`, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := canSendMessage(tt.role, []byte(tt.msg)); got != tt.want {
+				t.Errorf("canSendMessage(%q, %s) = %t, want %t", tt.role, tt.msg, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUpdateBoardStateInvalidMessages(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  string
+	}{
+		{name: "不正なJSON", msg: `{"type":`},
+		{name: "未知のtype", msg: `{"type":"unknown"}`},
+		{name: "idのないundo", msg: `{"type":"undo"}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			updateBoardState("unit-test-board", []byte(tt.msg))
+		})
+	}
+}
+
+func TestBroadcastToLocalClientsInvalidMessages(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  string
+	}{
+		{name: "不正なJSON", msg: `{"boardId":`},
+		{name: "null", msg: `null`},
+		{name: "配列", msg: `[]`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			broadcastToLocalClients([]byte(tt.msg))
+		})
+	}
+}

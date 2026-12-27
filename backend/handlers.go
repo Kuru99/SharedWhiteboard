@@ -226,11 +226,13 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 
 	// プライベートボード: パスワード検証
 	var role Role
-	if req.Password == board.EditPassword {
+
+	switch req.Password {
+	case board.EditPassword:
 		role = RoleEditor
-	} else if req.Password == board.ViewPassword {
+	case board.ViewPassword:
 		role = RoleViewer
-	} else {
+	default:
 		http.Error(w, "Invalid password", http.StatusUnauthorized)
 		return
 	}
