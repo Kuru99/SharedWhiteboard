@@ -10,7 +10,7 @@ import (
 
 // authorizeAdminRequest は管理者トークンを検証する。
 func authorizeAdminRequest(w http.ResponseWriter, r *http.Request) bool {
-	configuredToken := os.Getenv("ADMIN_DELETE_TOKEN")
+	configuredToken := os.Getenv("ADMIN_TOKEN")
 	providedToken := r.Header.Get("X-Admin-Token")
 
 	if configuredToken == "" || providedToken == "" ||
@@ -99,7 +99,7 @@ func handleAdminDeleteBoard(w http.ResponseWriter, r *http.Request) {
 
 // handleAdminListBoards は管理者専用の全ボード一覧を返す。
 func handleAdminListBoards(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}

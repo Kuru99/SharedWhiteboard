@@ -8,6 +8,8 @@ interface Point {
 interface LineElement {
   id: string;
   type: 'line';
+  undoOwner: string;
+  undoId: string;
   points: Point[];
   color: string;
   width: number;
@@ -16,6 +18,8 @@ interface LineElement {
 interface TextElement {
   id: string;
   type: 'text';
+  undoOwner: string;
+  undoId: string;
   x: number;
   y: number;
   text: string;
@@ -31,17 +35,19 @@ const colors = ['#000000', '#eb4d4b', '#6ab04c', '#22a6b3', '#be2edd', '#f0932b'
 
 interface WhiteboardProps {
   boardId: string;
+  guestId: string;
   accessToken?: string;
   onRoleUpdate?: (role: 'editor' | 'viewer') => void;
 }
 
-const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRoleUpdate }) => {
+const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken = '', onRoleUpdate }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const socketRef = useRef<WebSocket | null>(null);
 
   // このクライアントを一意に識別するID（エコーバック防止用）
   const clientIdRef = useRef<string>(`${Date.now()}-${Math.random().toString(36).substr(2, 9)}`);
   const connectionIdRef = useRef<string>(`${Date.now()}-${Math.random().toString(36).substr(2, 9)}`);
+  const undoOwnerRef = useRef(guestId);
 
   // ホワイトボードの状態
   const [elements, setElements] = useState<BoardElement[]>([]);
@@ -60,6 +66,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
   const touchStartPan = useRef({ x: 0, y: 0 });
   const touchStartMidpoint = useRef<Point>({ x: 0, y: 0 });
   const panStartPointer = useRef<Point>({ x: 0, y: 0 });
+  const currentUndoId = useRef<string | null>(null);
 
   // RAF描画用Ref（Reactのレンダーサイクルを介さずキャンバスを直接更新）
   const elementsRef = useRef<BoardElement[]>([]);
@@ -270,6 +277,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
     elementsRef.current = [];
     currentStrokeRef.current = null;
     currentStrokePointsRef.current = [];
+    currentUndoId.current = null;
 
     const wsHost = getWebSocketHost();
     connectionIdRef.current = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
@@ -283,19 +291,26 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
         // ロールメッセージを処理
         if (data.type === 'role') {
           const r = data.role as 'editor' | 'viewer';
+          if (typeof data.guestId === 'string' && data.guestId) {
+            undoOwnerRef.current = data.guestId;
+          }
           setRole(r);
           if (onRoleUpdate) onRoleUpdate(r);
           return;
         }
         // 同じ接続からの即時エコーだけ無視し、再接続時の履歴は受け取る
-        if (data.clientId === clientIdRef.current && data.connectionId === connectionIdRef.current) return;
+        if (
+          data.clientId === clientIdRef.current &&
+          data.connectionId === connectionIdRef.current &&
+          data.type !== 'undo'
+        ) return;
 
         if (data.type === 'draw_step') {
           handleIncomingDrawStep(data);
         } else if (data.type === 'text') {
           handleIncomingText(data);
         } else if (data.type === 'undo') {
-          handleIncomingUndo(data.id);
+          handleIncomingUndo(data.id, data.undoOwner, data.undoId);
         } else if (data.type === 'clear') {
           setElements([]);
         }
@@ -415,9 +430,10 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
   // 3. WS受信ハンドラー
   // 座標はワールド座標（絶対値）で受信 → そのまま使用
   const handleIncomingDrawStep = (data: any) => {
-    const { id, x0, y0, x1, y1, color: strokeColor, width: strokeWidth } = data;
+    const { id, undoOwner, x0, y0, x1, y1, color: strokeColor, width: strokeWidth } = data;
+    const undoId = typeof data.undoId === 'string' && data.undoId ? data.undoId : id;
     setElements((prev) => {
-      const index = prev.findIndex((el) => el.id === id);
+      const index = prev.findIndex((el) => el.id === id && el.undoOwner === undoOwner && el.undoId === undoId);
       if (index !== -1) {
         const line = prev[index] as LineElement;
         const lastPoint = line.points[line.points.length - 1];
@@ -438,6 +454,8 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
           {
             id,
             type: 'line',
+            undoOwner,
+            undoId,
             points: [
               { x: x0, y: y0 },
               { x: x1, y: y1 },
@@ -451,18 +469,22 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
   };
 
   const handleIncomingText = (data: any) => {
-    const { id, x, y, text, color: textColor, fontSize } = data;
+    const { id, undoOwner, x, y, text, color: textColor, fontSize } = data;
+    const undoId = typeof data.undoId === 'string' && data.undoId ? data.undoId : id;
     setElements((prev) => {
-      if (prev.some((el) => el.id === id)) return prev;
+      if (prev.some((el) => el.id === id && el.undoOwner === undoOwner && el.undoId === undoId)) return prev;
       return [
         ...prev,
-        { id, type: 'text', x, y, text, color: textColor, fontSize },
+        { id, type: 'text', undoOwner, undoId, x, y, text, color: textColor, fontSize },
       ];
     });
   };
 
-  const handleIncomingUndo = (id: string) => {
-    setElements((prev) => prev.filter((el) => el.id !== id));
+  const handleIncomingUndo = (id: string, undoOwner: string, undoId: string) => {
+    const targetUndoId = undoId || id;
+    setElements((prev) => prev.filter((el) => (
+      el.id !== id || el.undoOwner !== undoOwner || el.undoId !== targetUndoId
+    )));
   };
 
   // 4. マウス・タッチ操作ハンドラー
@@ -504,7 +526,9 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
       const worldPos = getWorldCoordinates(e);
       lastPos.current = worldPos;
       const id = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+      const undoId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       currentLineId.current = id;
+      currentUndoId.current = undoId;
 
       // 描画中ストロークをRefで初期化（setElements不要）
       const strokeColor = tool === 'eraser' ? '#ffffff' : color;
@@ -513,6 +537,8 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
       currentStrokeRef.current = {
         id,
         type: 'line',
+        undoOwner: undoOwnerRef.current,
+        undoId,
         points: [worldPos],
         color: strokeColor,
         width: strokeWidth,
@@ -577,6 +603,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
     if (lineId) {
       const strokeColor = tool === 'eraser' ? '#ffffff' : color;
       const strokeWidth = tool === 'eraser' ? width * 4 : width;
+      const undoId = currentUndoId.current || lineId;
 
       // setElements()を呼ばず、Refだけ更新 → RAFループが次フレームで描画
       const newPoints = [...currentStrokePointsRef.current, worldPos];
@@ -584,6 +611,8 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
       currentStrokeRef.current = {
         id: lineId,
         type: 'line',
+        undoOwner: undoOwnerRef.current,
+        undoId,
         points: newPoints,
         color: strokeColor,
         width: strokeWidth,
@@ -597,6 +626,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
             clientId: clientIdRef.current,
             connectionId: connectionIdRef.current,
             id: lineId,
+            undoId,
             x0: lastPos.current.x,
             y0: lastPos.current.y,
             x1: worldPos.x,
@@ -625,12 +655,31 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
     if (currentStrokeRef.current) {
       const stroke = currentStrokeRef.current;
       setElements((prev) => [...prev, stroke]);
+      if (stroke.points.length === 1 && socketRef.current?.readyState === WebSocket.OPEN) {
+        const point = stroke.points[0];
+        socketRef.current.send(
+          JSON.stringify({
+            type: 'draw_step',
+            clientId: clientIdRef.current,
+            connectionId: connectionIdRef.current,
+            id: stroke.id,
+            undoId: stroke.undoId,
+            x0: point.x,
+            y0: point.y,
+            x1: point.x,
+            y1: point.y,
+            color: stroke.color,
+            width: stroke.width,
+          })
+        );
+      }
       currentStrokeRef.current = null;
       currentStrokePointsRef.current = [];
     }
     setIsDrawing(false);
     setIsPanning(false);
     currentLineId.current = null;
+    currentUndoId.current = null;
   };
 
   // 5. 座標計算ヘルパー
@@ -681,11 +730,14 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
 
     if (textValue.trim() !== '') {
       const textId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+      const undoId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       const fontSize = width * 5; // 太さスライダーを文字サイズに流用
 
       const newText: TextElement = {
         id: textId,
         type: 'text',
+        undoOwner: undoOwnerRef.current,
+        undoId,
         x: textInput.worldX,
         y: textInput.worldY,
         text: textValue,
@@ -702,6 +754,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
             clientId: clientIdRef.current,
             connectionId: connectionIdRef.current,
             id: textId,
+            undoId,
             x: textInput.worldX,
             y: textInput.worldY,
             text: textValue,
@@ -718,20 +771,12 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
 
   // 7. アクションツールバー処理
   const handleUndo = () => {
-    // elementsRef.current で常に最新の状態を参照（staleクロージャを回避）
-    const currentElements = elementsRef.current;
-    if (currentElements.length === 0) return;
-    const lastElement = currentElements[currentElements.length - 1];
-
-    setElements((prev) => prev.slice(0, -1));
-
     if (socketRef.current?.readyState === WebSocket.OPEN) {
       socketRef.current.send(
         JSON.stringify({
           type: 'undo',
           clientId: clientIdRef.current,
           connectionId: connectionIdRef.current,
-          id: lastElement.id,
         })
       );
     }

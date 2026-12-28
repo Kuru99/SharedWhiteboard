@@ -254,8 +254,39 @@ func TestAPIボード参加とセッション検証(t *testing.T) {
 		EditPassword: "edit-pass", ViewPassword: "view-pass",
 	}
 	otherBoard := Board{ID: "other-board", Title: "別ボード", Visibility: VisibilityPrivate, OwnerID: "owner-b", EditPassword: "other-edit", ViewPassword: "other-view"}
+	publicBoard := Board{ID: "public-join-board", Title: "公開参加", Visibility: VisibilityPublic, OwnerID: "owner-c"}
 	seedAPITestBoard(t, board)
 	seedAPITestBoard(t, otherBoard)
+	seedAPITestBoard(t, publicBoard)
+
+	t.Run("公開ボードもGuestID付きSessionを発行する", func(t *testing.T) {
+		response := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
+			fmt.Sprintf(`{"board_id":%q,"guest_id":"public-guest"}`, publicBoard.ID), nil)
+		assertAPITestStatus(t, response, http.StatusOK)
+		var payload struct {
+			AccessToken string `json:"access_token"`
+			Role        Role   `json:"role"`
+		}
+		decodeAPITestJSON(t, response.body, &payload)
+		if payload.AccessToken == "" || payload.Role != RoleEditor {
+			t.Fatalf("公開参加レスポンス = %+v", payload)
+		}
+		sessionData, err := rdb.Get(ctx, fmt.Sprintf(sessionKey, payload.AccessToken)).Bytes()
+		if err != nil {
+			t.Fatalf("公開ボードSessionが保存されていない: %v", err)
+		}
+		var session Session
+		decodeAPITestJSON(t, sessionData, &session)
+		if session.BoardID != publicBoard.ID || session.Role != RoleEditor || session.GuestID != "public-guest" {
+			t.Fatalf("公開ボードSession = %+v", session)
+		}
+	})
+
+	t.Run("GuestIDなしの参加を拒否する", func(t *testing.T) {
+		response := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
+			fmt.Sprintf(`{"board_id":%q,"password":%q}`, board.ID, board.EditPassword), nil)
+		assertAPITestStatus(t, response, http.StatusBadRequest)
+	})
 
 	tests := []struct {
 		name       string

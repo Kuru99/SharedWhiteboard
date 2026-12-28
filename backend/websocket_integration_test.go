@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,6 +127,15 @@ func dialWebSocketTest(t *testing.T, server *httptest.Server, boardID, accessTok
 	return websocket.DefaultDialer.Dial(target.String(), headers)
 }
 
+func dialWebSocketAsGuestTest(t *testing.T, server *httptest.Server, boardID, guestID string) (*websocket.Conn, *http.Response, error) {
+	t.Helper()
+	token, err := createSession(boardID, RoleEditor, guestID)
+	if err != nil {
+		t.Fatalf("Guest %q のSession作成に失敗: %v", guestID, err)
+	}
+	return dialWebSocketTest(t, server, boardID, token)
+}
+
 func readWebSocketJSON(t *testing.T, conn *websocket.Conn) map[string]interface{} {
 	t.Helper()
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -186,7 +196,7 @@ func TestWebSocketConnectDisconnectAndPrivateAuthorization(t *testing.T) {
 		server := setupWebSocketIntegration(t)
 		seedWebSocketBoard(t, Board{ID: boardID, Title: "公開ボード", Visibility: VisibilityPublic})
 
-		conn, response, err := dialWebSocketTest(t, server, boardID, "")
+		conn, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 		if err != nil {
 			if response != nil && response.Body != nil {
 				_ = response.Body.Close()
@@ -201,6 +211,66 @@ func TestWebSocketConnectDisconnectAndPrivateAuthorization(t *testing.T) {
 			t.Fatalf("WebSocket切断に失敗: %v", err)
 		}
 		waitForBoardClientCount(t, boardID, 0)
+	})
+
+	t.Run("公開ボードもSessionなしでは接続できない", func(t *testing.T) {
+		const boardID = "ws-public-no-session"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "公開", Visibility: VisibilityPublic})
+
+		conn, response, err := dialWebSocketTest(t, server, boardID, "")
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if err == nil || response == nil {
+			t.Fatalf("Sessionなしの公開接続が拒否されなかった: err=%v response=%v", err, response)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("Sessionなしの公開接続ステータス = %d, want %d", response.StatusCode, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("公開ボードは無効Sessionを拒否する", func(t *testing.T) {
+		const boardID = "ws-public-invalid-token"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "公開", Visibility: VisibilityPublic})
+
+		conn, response, err := dialWebSocketTest(t, server, boardID, "invalid-token")
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if err == nil || response == nil {
+			t.Fatalf("無効Sessionの公開接続が拒否されなかった: err=%v response=%v", err, response)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("無効Sessionの公開接続ステータス = %d, want %d", response.StatusCode, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("GuestIDが空のSessionを拒否する", func(t *testing.T) {
+		const (
+			boardID = "ws-empty-guest-session"
+			token   = "empty-guest-session"
+		)
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "公開", Visibility: VisibilityPublic})
+		sessionData, err := json.Marshal(Session{BoardID: boardID, Role: RoleEditor})
+		if err != nil {
+			t.Fatalf("空GuestID SessionのJSON化に失敗: %v", err)
+		}
+		if err := rdb.Set(ctx, fmt.Sprintf(sessionKey, token), sessionData, time.Hour).Err(); err != nil {
+			t.Fatalf("空GuestID Sessionの保存に失敗: %v", err)
+		}
+		conn, response, err := dialWebSocketTest(t, server, boardID, token)
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("空GuestID Sessionの接続結果 = err %v, response %v", err, response)
+		}
+		_ = response.Body.Close()
 	})
 
 	t.Run("非公開ボードは無効トークンを拒否する", func(t *testing.T) {
@@ -341,7 +411,7 @@ func TestWebSocketBroadcastAndReconnectRestoresHistory(t *testing.T) {
 	server := setupWebSocketIntegration(t)
 	seedWebSocketBoard(t, Board{ID: boardID, Title: "同期", Visibility: VisibilityPublic})
 
-	first, response, err := dialWebSocketTest(t, server, boardID, "")
+	first, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 	if err != nil {
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
@@ -351,7 +421,7 @@ func TestWebSocketBroadcastAndReconnectRestoresHistory(t *testing.T) {
 	defer first.Close()
 	assertWebSocketRole(t, first, RoleEditor)
 
-	second, response, err := dialWebSocketTest(t, server, boardID, "")
+	second, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 	if err != nil {
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
@@ -363,7 +433,7 @@ func TestWebSocketBroadcastAndReconnectRestoresHistory(t *testing.T) {
 
 	otherBoard := "ws-sync-other-board"
 	seedWebSocketBoard(t, Board{ID: otherBoard, Title: "別ボード", Visibility: VisibilityPublic})
-	other, response, err := dialWebSocketTest(t, server, otherBoard, "")
+	other, response, err := dialWebSocketAsGuestTest(t, server, otherBoard, "ws-test-guest")
 	if err != nil {
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
@@ -399,7 +469,7 @@ func TestWebSocketBroadcastAndReconnectRestoresHistory(t *testing.T) {
 	}
 	waitForBoardClientCount(t, boardID, 1)
 
-	reconnected, response, err := dialWebSocketTest(t, server, boardID, "")
+	reconnected, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 	if err != nil {
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
@@ -413,6 +483,135 @@ func TestWebSocketBroadcastAndReconnectRestoresHistory(t *testing.T) {
 	}
 	assertWebSocketRole(t, reconnected, RoleEditor)
 	waitForBoardClientCount(t, boardID, 2)
+
+	writeWebSocketJSON(t, reconnected, `{"type":"undo","id":"client-chosen-id"}`)
+	for _, conn := range []*websocket.Conn{second, reconnected} {
+		undo := readWebSocketJSON(t, conn)
+		if undo["type"] != "undo" || undo["id"] != "sync-shape" || undo["undoOwner"] != "ws-test-guest" {
+			t.Fatalf("再接続SessionからのUndo結果 = %v", undo)
+		}
+	}
+}
+
+// TestWebSocketUndoIsGuestScopedAndUsesServerOperationID はSessionのGuestID、操作ID衝突、複数接続間の履歴共有を確認する。
+func TestWebSocketUndoIsGuestScopedAndUsesServerOperationID(t *testing.T) {
+	const boardID = "ws-guest-undo"
+	server := setupWebSocketIntegration(t)
+	seedWebSocketBoard(t, Board{ID: boardID, Title: "Undo", Visibility: VisibilityPublic})
+
+	tokens := make([]string, 0, 3)
+	for _, guestID := range []string{"guest-a", "guest-b", "guest-a"} {
+		token, err := createSession(boardID, RoleEditor, guestID)
+		if err != nil {
+			t.Fatalf("Guest %sのSession作成に失敗: %v", guestID, err)
+		}
+		tokens = append(tokens, token)
+	}
+	clients := make([]*websocket.Conn, 0, len(tokens))
+	for _, token := range tokens {
+		conn, response, err := dialWebSocketTest(t, server, boardID, token)
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("Undo用WebSocket接続に失敗: %v", err)
+		}
+		clients = append(clients, conn)
+		t.Cleanup(func() { _ = conn.Close() })
+		assertWebSocketRole(t, conn, RoleEditor)
+	}
+	waitForBoardClientCount(t, boardID, len(clients))
+
+	writeWebSocketJSON(t, clients[0], `{"type":"draw_step","id":"collision","undoOwner":"guest-b","x0":0,"y0":0,"x1":1,"y1":1}`)
+	for _, conn := range clients {
+		draw := readWebSocketJSON(t, conn)
+		if draw["type"] != "draw_step" || draw["id"] != "collision" || draw["undoOwner"] != "guest-a" {
+			t.Fatalf("Guest Aの描画配信 = %v", draw)
+		}
+	}
+	writeWebSocketJSON(t, clients[1], `{"type":"draw_step","id":"collision","x0":2,"y0":2,"x1":3,"y1":3}`)
+	for _, conn := range clients {
+		draw := readWebSocketJSON(t, conn)
+		if draw["type"] != "draw_step" || draw["id"] != "collision" || draw["undoOwner"] != "guest-b" {
+			t.Fatalf("Guest Bの衝突ID描画配信 = %v", draw)
+		}
+	}
+
+	writeWebSocketJSON(t, clients[2], `{"type":"undo","id":"guest-b-target"}`)
+	for _, conn := range clients {
+		undo := readWebSocketJSON(t, conn)
+		if undo["type"] != "undo" || undo["id"] != "collision" || undo["undoOwner"] != "guest-a" {
+			t.Fatalf("Guest Aのサーバー決定Undo結果 = %v", undo)
+		}
+	}
+	states, err := rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
+	if err != nil {
+		t.Fatalf("Guest AのUndo後状態取得に失敗: %v", err)
+	}
+	if len(states) != 1 {
+		t.Fatalf("Guest AのUndoでGuest Bの操作も削除された: %q", states)
+	}
+	var remaining map[string]interface{}
+	if err := json.Unmarshal([]byte(states[0]), &remaining); err != nil {
+		t.Fatalf("残存状態の解析に失敗: %v", err)
+	}
+	if remaining["undoOwner"] != "guest-b" || remaining["id"] != "collision" {
+		t.Fatalf("Guest AのUndo後の残存操作 = %v", remaining)
+	}
+
+	writeWebSocketJSON(t, clients[1], `{"type":"undo","id":"guest-a-target"}`)
+	for _, conn := range clients {
+		undo := readWebSocketJSON(t, conn)
+		if undo["type"] != "undo" || undo["id"] != "collision" || undo["undoOwner"] != "guest-b" {
+			t.Fatalf("Guest BのUndo結果 = %v", undo)
+		}
+	}
+	states, err = rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
+	if err != nil || len(states) != 0 {
+		t.Fatalf("Guest BのUndo後の状態 = %q, err=%v", states, err)
+	}
+
+	for _, draw := range []string{
+		`{"type":"draw_step","id":"guest-a-first","undoId":"same-undo-id","x0":0,"y0":0,"x1":1,"y1":1}`,
+		`{"type":"draw_step","id":"guest-a-second","undoId":"same-undo-id","x0":2,"y0":2,"x1":2,"y1":2}`,
+	} {
+		writeWebSocketJSON(t, clients[2], draw)
+		for _, conn := range clients {
+			message := readWebSocketJSON(t, conn)
+			if message["type"] != "draw_step" || message["undoId"] != "same-undo-id" {
+				t.Fatalf("Guest AのundoId衝突描画配信 = %v", message)
+			}
+		}
+	}
+	writeWebSocketJSON(t, clients[0], `{"type":"undo"}`)
+	for _, conn := range clients {
+		undo := readWebSocketJSON(t, conn)
+		if undo["type"] != "undo" || undo["id"] != "guest-a-second" ||
+			undo["undoId"] != "same-undo-id" || undo["undoOwner"] != "guest-a" {
+			t.Fatalf("Guest Aの衝突後Undo通知 = %v", undo)
+		}
+	}
+	states, err = rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
+	if err != nil || len(states) != 1 {
+		t.Fatalf("Guest AのUndo後に別操作が残らない: states=%q, err=%v", states, err)
+	}
+	var remainingSameGuest struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(states[0]), &remainingSameGuest); err != nil || remainingSameGuest.ID != "guest-a-first" {
+		t.Fatalf("Guest AのUndo後に残る操作 = %+v, err=%v", remainingSameGuest, err)
+	}
+	writeWebSocketJSON(t, clients[0], `{"type":"undo"}`)
+	for _, conn := range clients {
+		undo := readWebSocketJSON(t, conn)
+		if undo["type"] != "undo" || undo["id"] != "guest-a-first" ||
+			undo["undoId"] != "same-undo-id" || undo["undoOwner"] != "guest-a" {
+			t.Fatalf("Guest Aの2回目Undo通知 = %v", undo)
+		}
+	}
+	if states, err = rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result(); err != nil || len(states) != 0 {
+		t.Fatalf("Guest AのUndo通知後のRedis状態 = %q, err=%v", states, err)
+	}
 }
 
 // TestWebSocketViewerCannotChangeOrBroadcastState はViewerの描画系操作が履歴を変えず、他クライアントにも届かないことを確認する。
@@ -501,7 +700,7 @@ func TestWebSocketConcurrentClientWrites(t *testing.T) {
 
 	clients := make([]*websocket.Conn, 0, senderCount+1)
 	for i := 0; i < senderCount+1; i++ {
-		conn, response, err := dialWebSocketTest(t, server, boardID, "")
+		conn, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 		if err != nil {
 			if response != nil && response.Body != nil {
 				_ = response.Body.Close()
@@ -568,7 +767,7 @@ func TestWebSocketServerClientConcurrentWritesAndClose(t *testing.T) {
 	server := setupWebSocketIntegration(t)
 	seedWebSocketBoard(t, Board{ID: boardID, Title: "サーバー書き込み", Visibility: VisibilityPublic})
 
-	conn, response, err := dialWebSocketTest(t, server, boardID, "")
+	conn, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 	if err != nil {
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
@@ -695,13 +894,96 @@ func TestWebSocketServerClientConcurrentWritesAndClose(t *testing.T) {
 	waitForBoardClientCount(t, boardID, 0)
 }
 
+// TestUpdateBoardStateInvalidMessages は不正JSON・未知の種別でRedis状態が変化しないことを確認する。
+func TestUpdateBoardStateInvalidMessages(t *testing.T) {
+	setupTestRedis(t)
+
+	const (
+		boardID    = "ws-invalid-state-message"
+		guestID    = "unit-test-guest"
+		generation = "7"
+	)
+	seedWebSocketBoard(t, Board{ID: boardID, Title: "不正メッセージ", Visibility: VisibilityPublic})
+
+	stateKey := fmt.Sprintf(boardStateKey, boardID)
+	if err := rdb.RPush(ctx, stateKey,
+		`{"type":"draw_step","id":"existing-1"}`,
+		`{"type":"text","id":"existing-2"}`,
+	).Err(); err != nil {
+		t.Fatalf("テスト用ボード状態の保存に失敗: %v", err)
+	}
+	generationKey := fmt.Sprintf(boardUndoGenerationKey, boardID)
+	if err := rdb.Set(ctx, generationKey, generation, 0).Err(); err != nil {
+		t.Fatalf("テスト用Undo世代の保存に失敗: %v", err)
+	}
+	undoHistoryKey := fmt.Sprintf(boardUndoHistoryKey, boardID, generation)
+	if err := rdb.HSet(ctx, undoHistoryKey, guestID, `[{"id":"existing-1","undoId":"existing-1"}]`).Err(); err != nil {
+		t.Fatalf("テスト用Undo履歴の保存に失敗: %v", err)
+	}
+	undoIndexKey := fmt.Sprintf(boardUndoIndexKey, boardID)
+	if err := rdb.SAdd(ctx, undoIndexKey, undoHistoryKey).Err(); err != nil {
+		t.Fatalf("テスト用Undo履歴インデックスの保存に失敗: %v", err)
+	}
+
+	type redisStateSnapshot struct {
+		boardState  []string
+		generation  string
+		undoIndex   []string
+		undoHistory map[string]string
+	}
+	readSnapshot := func() redisStateSnapshot {
+		t.Helper()
+		boardState, err := rdb.LRange(ctx, stateKey, 0, -1).Result()
+		if err != nil {
+			t.Fatalf("ボード状態の取得に失敗: %v", err)
+		}
+		gotGeneration, err := rdb.Get(ctx, generationKey).Result()
+		if err != nil {
+			t.Fatalf("Undo世代の取得に失敗: %v", err)
+		}
+		undoIndex, err := rdb.SMembers(ctx, undoIndexKey).Result()
+		if err != nil {
+			t.Fatalf("Undo履歴インデックスの取得に失敗: %v", err)
+		}
+		undoHistory, err := rdb.HGetAll(ctx, undoHistoryKey).Result()
+		if err != nil {
+			t.Fatalf("Undo履歴の取得に失敗: %v", err)
+		}
+		return redisStateSnapshot{
+			boardState:  boardState,
+			generation:  gotGeneration,
+			undoIndex:   undoIndex,
+			undoHistory: undoHistory,
+		}
+	}
+	before := readSnapshot()
+
+	tests := []struct {
+		name string
+		msg  string
+	}{
+		{name: "不正なJSON", msg: `{"type":`},
+		{name: "未知のtype", msg: `{"type":"unknown"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			updateBoardState(boardID, guestID, []byte(tt.msg))
+
+			after := readSnapshot()
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("不正メッセージ処理でRedis状態が変化した:\nbefore = %#v\nafter  = %#v", before, after)
+			}
+		})
+	}
+}
+
 // TestWebSocketDisconnectDuringBroadcastDoesNotStopDelivery は配信中の切断後も送信と他クライアントへの配信が継続することを確認する。
 func TestWebSocketDisconnectDuringBroadcastDoesNotStopDelivery(t *testing.T) {
 	const boardID = "ws-disconnect-during-broadcast"
 	server := setupWebSocketIntegration(t)
 	seedWebSocketBoard(t, Board{ID: boardID, Title: "切断競合", Visibility: VisibilityPublic})
 
-	sender, response, err := dialWebSocketTest(t, server, boardID, "")
+	sender, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 	if err != nil {
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
@@ -711,7 +993,7 @@ func TestWebSocketDisconnectDuringBroadcastDoesNotStopDelivery(t *testing.T) {
 	defer sender.Close()
 	assertWebSocketRole(t, sender, RoleEditor)
 
-	disconnecting, response, err := dialWebSocketTest(t, server, boardID, "")
+	disconnecting, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 	if err != nil {
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
@@ -720,7 +1002,7 @@ func TestWebSocketDisconnectDuringBroadcastDoesNotStopDelivery(t *testing.T) {
 	}
 	assertWebSocketRole(t, disconnecting, RoleEditor)
 
-	receiver, response, err := dialWebSocketTest(t, server, boardID, "")
+	receiver, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 	if err != nil {
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
@@ -749,30 +1031,53 @@ func TestWebSocketDisconnectDuringBroadcastDoesNotStopDelivery(t *testing.T) {
 		writeDone <- nil
 	}()
 
-	first := readWebSocketJSON(t, receiver)
-	if first["type"] != "draw_step" {
-		t.Fatalf("切断競合中の初回配信 = %v", first)
+	if err := receiver.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("WebSocket受信期限の設定に失敗: %v", err)
 	}
+	readMessage := func() map[string]interface{} {
+		t.Helper()
+		_, payload, err := receiver.ReadMessage()
+		if err != nil {
+			t.Fatalf("WebSocketメッセージの受信に失敗: %v", err)
+		}
+		var message map[string]interface{}
+		if err := json.Unmarshal(payload, &message); err != nil {
+			t.Fatalf("WebSocketメッセージのJSON解析に失敗: %s: %v", payload, err)
+		}
+		return message
+	}
+	assertMessage := func(message map[string]interface{}, expectedID string) {
+		t.Helper()
+		if message["type"] != "draw_step" || message["id"] != expectedID {
+			t.Fatalf("受信メッセージ = %v, want type=draw_step id=%q", message, expectedID)
+		}
+	}
+
+	firstID := "during-close-0"
+	assertMessage(readMessage(), firstID)
 	if err := disconnecting.Close(); err != nil {
 		t.Fatalf("配信中のクライアント切断に失敗: %v", err)
 	}
 	waitForBoardClientCount(t, boardID, 2)
-	if err := <-writeDone; err != nil {
-		t.Fatalf("切断競合中の送信に失敗: %v", err)
+	for i := 1; i < messageCount; i++ {
+		expectedID := fmt.Sprintf("during-close-%d", i)
+		assertMessage(readMessage(), expectedID)
+	}
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("切断競合中の送信に失敗: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("切断競合中の100件の送信が期限内に終了しなかった")
 	}
 
 	const finalID = "delivery-after-close"
 	writeWebSocketJSON(t, sender, fmt.Sprintf(`{"type":"draw_step","id":%q}`, finalID))
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		message := readWebSocketJSON(t, receiver)
-		if message["id"] == finalID {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("切断後に最終メッセージ %q が配信されなかった", finalID)
-		}
+	if err := receiver.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("最終メッセージの受信期限設定に失敗: %v", err)
 	}
+	assertMessage(readMessage(), finalID)
 }
 
 func performWebSocketTestBoardDelete(boardID, ownerToken string, admin bool) *httptest.ResponseRecorder {
@@ -874,12 +1179,12 @@ func TestWebSocketDrawsAfterBoardDeletionAreIgnored(t *testing.T) {
 				t.Fatalf("作成者トークンの保存に失敗: %v", err)
 			}
 			if testCase.admin {
-				t.Setenv("ADMIN_DELETE_TOKEN", "ws-test-admin-token")
+				t.Setenv("ADMIN_TOKEN", "ws-test-admin-token")
 			}
 
 			clients := make([]*websocket.Conn, 0, 2)
 			for i := 0; i < 2; i++ {
-				conn, response, err := dialWebSocketTest(t, server, boardID, "")
+				conn, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 				if err != nil {
 					if response != nil && response.Body != nil {
 						_ = response.Body.Close()
@@ -932,7 +1237,7 @@ func TestWebSocketDrawingConcurrentWithBoardDeletionLeavesNoHistory(t *testing.T
 		if err := saveOwnerToken(boardID, ownerToken); err != nil {
 			t.Fatalf("反復%dの作成者トークン保存に失敗: %v", iteration, err)
 		}
-		conn, response, err := dialWebSocketTest(t, server, boardID, "")
+		conn, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 		if err != nil {
 			if response != nil && response.Body != nil {
 				_ = response.Body.Close()
@@ -1028,12 +1333,12 @@ func TestWebSocketClientsCloseAfterBoardDeletion(t *testing.T) {
 				t.Fatalf("作成者トークンの保存に失敗: %v", err)
 			}
 			if testCase.admin {
-				t.Setenv("ADMIN_DELETE_TOKEN", "ws-test-admin-token")
+				t.Setenv("ADMIN_TOKEN", "ws-test-admin-token")
 			}
 
 			clients := make([]*websocket.Conn, 0, 2)
 			for i := 0; i < 2; i++ {
-				conn, response, err := dialWebSocketTest(t, server, boardID, "")
+				conn, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ws-test-guest")
 				if err != nil {
 					if response != nil && response.Body != nil {
 						_ = response.Body.Close()

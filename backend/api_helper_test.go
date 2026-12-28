@@ -33,7 +33,7 @@ func setupAPITest(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/api/boards/invite/create", corsMiddleware(handleCreateInvite))
 	mux.HandleFunc("/api/boards/invite/use", corsMiddleware(handleUseInvite))
 	mux.HandleFunc("/api/admin/boards/delete", corsMiddleware(handleAdminDeleteBoard))
-	mux.HandleFunc("/api/admin/boards/list", corsMiddleware(handleAdminListBoards))
+	mux.HandleFunc("/api/admin/boards", corsMiddleware(handleAdminListBoards))
 
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)

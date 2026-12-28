@@ -24,7 +24,7 @@ func TestAuthorizeAdminRequest(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("ADMIN_DELETE_TOKEN", tt.configured)
+			t.Setenv("ADMIN_TOKEN", tt.configured)
 			req := httptest.NewRequest(http.MethodPost, "/", nil)
 			if tt.provided != "" {
 				req.Header.Set("X-Admin-Token", tt.provided)
@@ -51,14 +51,14 @@ func TestAdminHandlersRejectMethodsAndUnauthorizedRequests(t *testing.T) {
 		wantStatus int
 	}{
 		{name: "削除のメソッド違反", handler: handleAdminDeleteBoard, method: http.MethodGet, wantStatus: http.StatusMethodNotAllowed},
-		{name: "一覧のメソッド違反", handler: handleAdminListBoards, method: http.MethodGet, wantStatus: http.StatusMethodNotAllowed},
+		{name: "一覧のメソッド違反", handler: handleAdminListBoards, method: http.MethodPost, wantStatus: http.StatusMethodNotAllowed},
 		{name: "削除の認証失敗", handler: handleAdminDeleteBoard, method: http.MethodPost, wantStatus: http.StatusUnauthorized},
-		{name: "一覧の認証失敗", handler: handleAdminListBoards, method: http.MethodPost, wantStatus: http.StatusUnauthorized},
+		{name: "一覧の認証失敗", handler: handleAdminListBoards, method: http.MethodGet, wantStatus: http.StatusUnauthorized},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("ADMIN_DELETE_TOKEN", "configured-secret")
+			t.Setenv("ADMIN_TOKEN", "configured-secret")
 			req := httptest.NewRequest(tt.method, "/", nil)
 			rec := httptest.NewRecorder()
 			tt.handler(rec, req)
@@ -82,7 +82,7 @@ func TestAdminDeleteBoardRejectsInvalidOrMissingData(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("ADMIN_DELETE_TOKEN", "configured-secret")
+			t.Setenv("ADMIN_TOKEN", "configured-secret")
 			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tt.body))
 			req.Header.Set("X-Admin-Token", "configured-secret")
 			rec := httptest.NewRecorder()

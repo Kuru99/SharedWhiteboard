@@ -3,6 +3,7 @@ import Whiteboard from './components/Whiteboard'
 import BoardSelector from './components/BoardSelector'
 import JoinBoardModal from './components/JoinBoardModal'
 import InviteModal from './components/InviteModal'
+import AdminPage from './admin/AdminPage'
 import './App.css'
 
 // ゲストIDをlocalStorageで管理
@@ -24,6 +25,19 @@ function setAccessToken(boardId: string, token: string) {
   sessionStorage.setItem(`board_token_${boardId}`, token)
 }
 
+async function joinPublicBoard(boardId: string): Promise<{ accessToken: string; role: 'editor' | 'viewer' }> {
+  const res = await fetch(`${getApiHost()}/api/boards/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ board_id: boardId, guest_id: guestId }),
+  })
+  if (!res.ok) {
+    throw new Error(`Public board session creation failed: ${res.status}`)
+  }
+  const data = await res.json()
+  return { accessToken: data.access_token, role: data.role }
+}
+
 type BoardVisibility = 'public' | 'private'
 
 const guestId = getOrCreateGuestId()
@@ -35,7 +49,7 @@ const getApiHost = () => {
   return `${protocol}//${window.location.hostname}:8000`
 }
 
-function App() {
+function WhiteboardApp() {
   const [selectedBoardId, setSelectedBoardId] = useState(() => {
     let isReload = false
     if (window.performance) {
@@ -53,6 +67,7 @@ function App() {
       return ''
     }
   })
+  const [restoredBoardReady, setRestoredBoardReady] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [tutorialOpen, setTutorialOpen] = useState(false)
   const [selectedBoardTitle, setSelectedBoardTitle] = useState('')
@@ -74,6 +89,51 @@ function App() {
       sessionStorage.removeItem('sharedwhiteboard_session_board')
     }
   }, [selectedBoardId])
+
+  useEffect(() => {
+    const boardId = selectedBoardId
+    if (!boardId) {
+      setRestoredBoardReady(true)
+      return
+    }
+
+    let cancelled = false
+    ;(async () => {
+      try {
+        const res = await fetch(`${getApiHost()}/api/boards/info?boardId=${encodeURIComponent(boardId)}`)
+        if (!res.ok) {
+          throw new Error(`Failed to restore board session: ${res.status}`)
+        }
+        const board = await res.json()
+        const visibility: BoardVisibility = board.visibility === 'private' ? 'private' : 'public'
+        if (visibility === 'public') {
+          const session = await joinPublicBoard(boardId)
+          if (cancelled) return
+          setAccessToken(boardId, session.accessToken)
+          setCurrentRole(session.role)
+        } else if (!getAccessToken(boardId)) {
+          if (cancelled) return
+          setJoinModalBoard({ id: board.id, title: board.title, visibility })
+          setSelectedBoardId('')
+        }
+        if (!cancelled) {
+          setSelectedBoardTitle(board.title || '')
+          setSelectedBoardVisibility(visibility)
+          setRestoredBoardReady(true)
+        }
+      } catch (e) {
+        if (!cancelled) {
+          console.error('Failed to restore board session:', e)
+          setSelectedBoardId('')
+          setRestoredBoardReady(true)
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // URL の ?invite=TOKEN を処理
   useEffect(() => {
@@ -136,6 +196,17 @@ function App() {
         console.error('Failed to fetch board info:', e)
       }
       return
+    }
+    if (visibility === 'public') {
+      try {
+        const session = await joinPublicBoard(boardId)
+        setAccessToken(boardId, session.accessToken)
+        setCurrentRole(session.role)
+      } catch (e) {
+        console.error('Failed to join public board:', e)
+        alert('ボードへの接続準備に失敗しました。もう一度お試しください。')
+        return
+      }
     }
     setSelectedBoardId(boardId)
     setSelectedBoardTitle(title || '')
@@ -303,10 +374,11 @@ function App() {
         </aside>
         {sidebarOpen && <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
         <main>
-          {selectedBoardId ? (
+          {selectedBoardId && restoredBoardReady ? (
             <Whiteboard
               boardId={selectedBoardId}
               accessToken={getAccessToken(selectedBoardId)}
+              guestId={guestId}
               onRoleUpdate={handleRoleUpdate}
             />
           ) : (
@@ -366,6 +438,14 @@ function App() {
       )}
     </div>
   )
+}
+
+function App() {
+  if (new URLSearchParams(window.location.search).has('admin')) {
+    return <AdminPage />
+  }
+
+  return <WhiteboardApp />
 }
 
 export default App

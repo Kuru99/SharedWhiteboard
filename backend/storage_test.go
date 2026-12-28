@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestResolveRole は公開ボードをEditorとして扱い、非公開ボードの空トークンを拒否することを確認する。
+// TestResolveRole は公開・非公開を問わずSessionなしのロール解決を拒否することを確認する。
 func TestResolveRole(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -15,11 +15,9 @@ func TestResolveRole(t *testing.T) {
 		wantOK      bool
 	}{
 		{
-			name:        "公開ボードはeditor",
+			name:        "公開ボードも有効なSessionが必要",
 			board:       &Board{ID: "public-board", Visibility: VisibilityPublic},
 			accessToken: "",
-			wantRole:    RoleEditor,
-			wantOK:      true,
 		},
 		{
 			name:        "非公開ボードは空トークンを拒否",
