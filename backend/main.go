@@ -26,21 +26,11 @@ var (
 )
 
 func main() {
-	// Redisクライアントの初期化
-	var redisOpts *redis.Options
-	if redisURL := os.Getenv("REDIS_URL"); redisURL != "" {
-		opt, err := redis.ParseURL(redisURL)
-		if err != nil {
-			log.Fatalf("Invalid REDIS_URL: %v", err)
-		}
-		redisOpts = opt
-	} else {
-		redisOpts = &redis.Options{
-			Addr:     fmt.Sprintf("%s:%s", getEnv("REDIS_HOST", "localhost"), getEnv("REDIS_PORT", "6379")),
-			Password: getEnv("REDIS_PASSWORD", ""),
-		}
+	var err error
+	rdb, err = newRedisClient()
+	if err != nil {
+		log.Fatalf("Redis client initialization failed: %v", err)
 	}
-	rdb = redis.NewClient(redisOpts)
 
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		log.Fatalf("Redis ping failed: %v", err)
@@ -65,10 +55,27 @@ func main() {
 
 	port := getEnv("PORT", "8000")
 	fmt.Printf("Server started on :%s\n", port)
-	err := http.ListenAndServe(":"+port, nil)
+	err = http.ListenAndServe(":"+port, nil)
 	if err != nil {
 		log.Fatal("ListenAndServe: ", err)
 	}
+}
+
+func newRedisClient() (*redis.Client, error) {
+	var redisOpts *redis.Options
+	if redisURL := os.Getenv("REDIS_URL"); redisURL != "" {
+		opt, err := redis.ParseURL(redisURL)
+		if err != nil {
+			return nil, fmt.Errorf("invalid REDIS_URL: %w", err)
+		}
+		redisOpts = opt
+	} else {
+		redisOpts = &redis.Options{
+			Addr:     fmt.Sprintf("%s:%s", getEnv("REDIS_HOST", "localhost"), getEnv("REDIS_PORT", "6379")),
+			Password: getEnv("REDIS_PASSWORD", ""),
+		}
+	}
+	return redis.NewClient(redisOpts), nil
 }
 
 // corsMiddleware はCORSヘッダーを追加するミドルウェア
