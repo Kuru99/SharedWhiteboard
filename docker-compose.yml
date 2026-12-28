@@ -1,10 +1,15 @@
-version: '3.8'
-
 services:
+  # 開発用Redis
   redis:
     image: redis:7-alpine
     ports:
       - "6379:6379"
     restart: always
+
+  # 自動テスト用Redis
+  redis-test:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379"
 
   # 将来的にバックエンドサーバーもDocker化する場合はここに追加

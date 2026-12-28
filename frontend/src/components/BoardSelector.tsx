@@ -5,7 +5,6 @@ interface Board {
   id: string;
   title: string;
   visibility: 'public' | 'private';
-  owner_id: string;
   created_at: string;
   updated_at: string;
 }

@@ -113,6 +113,10 @@ func handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 	if req.Visibility == "" {
 		req.Visibility = VisibilityPublic
 	}
+	if req.Visibility != VisibilityPublic && req.Visibility != VisibilityPrivate {
+		http.Error(w, "Invalid visibility", http.StatusBadRequest)
+		return
+	}
 	if req.OwnerID == "" {
 		req.OwnerID = "anonymous"
 	}
@@ -224,13 +228,20 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Password == "" {
+		http.Error(w, "Invalid password", http.StatusUnauthorized)
+		return
+	}
+
 	// プライベートボード: パスワード検証
 	var role Role
-	if req.Password == board.EditPassword {
+
+	switch req.Password {
+	case board.EditPassword:
 		role = RoleEditor
-	} else if req.Password == board.ViewPassword {
+	case board.ViewPassword:
 		role = RoleViewer
-	} else {
+	default:
 		http.Error(w, "Invalid password", http.StatusUnauthorized)
 		return
 	}
@@ -290,10 +301,24 @@ func handleCreateInvite(w http.ResponseWriter, r *http.Request) {
 		Role:      req.Role,
 		CreatedAt: time.Now(),
 	}
-	inviteData, _ := json.Marshal(invite)
+	inviteData, err := json.Marshal(invite)
+	if err != nil {
+		log.Printf("Failed to marshal invite: %v", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
 	key := fmt.Sprintf(inviteTokenKey, token)
+	invitesKey := fmt.Sprintf(boardInvitesKey, req.BoardID)
 	// 招待リンクは永続（削除するまで有効）
-	rdb.Set(ctx, key, string(inviteData), 0)
+	if _, err := rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		pipe.Set(ctx, key, string(inviteData), 0)
+		pipe.SAdd(ctx, invitesKey, token)
+		return nil
+	}); err != nil {
+		log.Printf("Failed to save invite: %v", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
 
 	json.NewEncoder(w).Encode(map[string]string{
 		"invite_token": token,
@@ -403,12 +428,7 @@ func handleDeleteBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metaKey := fmt.Sprintf(boardMetaKey, req.BoardId)
-	stateKey := fmt.Sprintf(boardStateKey, req.BoardId)
-
-	ownerKey := fmt.Sprintf(ownerTokenKey, req.BoardId)
-
-	if err := rdb.Del(ctx, metaKey, stateKey, ownerKey).Err(); err != nil {
+	if err := deleteBoardData(req.BoardId); err != nil {
 		log.Printf("Failed to delete board data: %v", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
@@ -422,6 +442,12 @@ func handleDeleteBoard(w http.ResponseWriter, r *http.Request) {
 
 	if err := rdb.SRem(ctx, allBoardsKey, req.BoardId).Err(); err != nil {
 		log.Printf("Failed to remove board from all boards index: %v", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
+	if err := publishBoardDeleted(req.BoardId); err != nil {
+		log.Printf("Failed to publish board deletion: %v", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}

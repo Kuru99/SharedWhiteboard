@@ -10,18 +10,37 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-var (
-    // WebSocketの設定
-    upgrader = websocket.Upgrader{
-        CheckOrigin: func(r *http.Request) bool {
-            origin := r.Header.Get("Origin")
-            return origin == "https://kuru99.github.io"
-        },
-    }
+type wsClient struct {
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+}
 
-    // 接続されているクライアントを管理（ボードID -> クライアント接続）
-    boardClients = make(map[string]map[*websocket.Conn]bool)
-    clientsMu    sync.Mutex
+func (c *wsClient) writeMessage(messageType int, data []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	return c.conn.WriteMessage(messageType, data)
+}
+
+func (c *wsClient) close() error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	return c.conn.Close()
+}
+
+var (
+	// WebSocketの設定
+	upgrader = websocket.Upgrader{
+		CheckOrigin: func(r *http.Request) bool {
+			origin := r.Header.Get("Origin")
+			return origin == "https://kuru99.github.io"
+		},
+	}
+
+	// 接続されているクライアントを管理（ボードID -> クライアント接続）
+	boardClients = make(map[string]map[*wsClient]bool)
+	clientsMu    sync.Mutex
 )
 
 func handleConnections(w http.ResponseWriter, r *http.Request) {
@@ -39,9 +58,10 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
+
 	if board == nil {
-		// ボードが存在しない場合はデフォルトとしてpublicで扱う（後方互換）
-		board = &Board{ID: boardId, Visibility: VisibilityPublic}
+		http.Error(w, "ボードが見つかりません", http.StatusNotFound)
+		return
 	}
 
 	// 権限チェック
@@ -57,52 +77,83 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Upgrade error: %v", err)
 		return
 	}
-	defer ws.Close()
+
+	client := &wsClient{conn: ws}
+	defer client.close()
 
 	// 新クライアントに既存の描画状態を送信
-	sendStateToBoardClient(ws, boardId)
+	if err := sendStateToBoardClient(client, boardId); err != nil {
+		return
+	}
 
 	// 最初にrole情報を送信
-	roleMsg, _ := json.Marshal(map[string]string{"type": "role", "role": string(role)})
-	ws.WriteMessage(websocket.TextMessage, roleMsg)
+	roleMsg, _ := json.Marshal(map[string]string{
+		"type": "role",
+		"role": string(role),
+	})
+
+	if err := client.writeMessage(websocket.TextMessage, roleMsg); err != nil {
+		log.Printf("Failed to send role message: %v", err)
+		return
+	}
 
 	clientsMu.Lock()
 	if boardClients[boardId] == nil {
-		boardClients[boardId] = make(map[*websocket.Conn]bool)
+		boardClients[boardId] = make(map[*wsClient]bool)
 	}
-	boardClients[boardId][ws] = true
+	boardClients[boardId][client] = true
 	clientsMu.Unlock()
+	defer removeBoardClient(boardId, client)
 
 	log.Printf("New client connected to board: %s (role: %s)", boardId, role)
+
+	exists, err := boardExists(boardId)
+	if err != nil {
+		log.Printf("Failed to recheck board %s after WebSocket registration: %v", boardId, err)
+		return
+	}
+	if !exists {
+		return
+	}
 
 	for {
 		// クライアントからメッセージを受信
 		_, msg, err := ws.ReadMessage()
 		if err != nil {
 			log.Printf("Client disconnected or error: %v", err)
-			clientsMu.Lock()
-			delete(boardClients[boardId], ws)
-			clientsMu.Unlock()
 			break
 		}
 
-		// 閲覧者は描画メッセージを送れない
-		if role == RoleViewer {
-			var data map[string]interface{}
-			if err := json.Unmarshal(msg, &data); err == nil {
-				msgType, _ := data["type"].(string)
-				if msgType == "draw_step" || msgType == "text" || msgType == "clear" {
-					// 閲覧者の描画操作は無視
-					continue
-				}
+		// メッセージを検証し、boardIdを追加
+		msgWithBoard, err := addBoardIdToMessage(msg, boardId)
+		if err != nil {
+			log.Printf("Invalid WebSocket message: %v", err)
+
+			// 送信者にエラーを通知
+			errorMsg, _ := json.Marshal(map[string]string{
+				"type":    "error",
+				"message": "invalid message format",
+			})
+
+			if writeErr := client.writeMessage(websocket.TextMessage, errorMsg); writeErr != nil {
+				log.Printf("Failed to send error message: %v", writeErr)
+				break
 			}
+
+			// 不正なメッセージは後続処理に流さない
+			continue
 		}
 
-		// 状態ストアを更新（ボードIDを指定）
-		updateBoardState(boardId, msg)
+		if !canSendMessage(role, msg) {
+			continue
+		}
 
-		// 受信したメッセージをRedisにパブリッシュ
-		msgWithBoard := addBoardIdToMessage(msg, boardId)
+		// 状態更新に成功した場合だけ配信する
+		if !updateBoardState(boardId, msg) {
+			continue
+		}
+
+		// Redis Pub/Subで配信
 		err = rdb.Publish(ctx, channelName, msgWithBoard).Err()
 		if err != nil {
 			log.Printf("Redis publish error: %v", err)
@@ -110,102 +161,211 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sendStateToBoardClient は新たに接続したクライアントに保存済みの状態を全て送信する
-func sendStateToBoardClient(ws *websocket.Conn, boardId string) {
-	key := fmt.Sprintf(boardStateKey, boardId)
-	msgs, err := rdb.LRange(ctx, key, 0, -1).Result()
-	if err != nil {
-		log.Printf("Redis LRange error: %v", err)
-		return
+func canSendMessage(role Role, msg []byte) bool {
+	if role == RoleEditor {
+		return true
 	}
-	for _, msg := range msgs {
-		if err := ws.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
-			log.Printf("Error sending state to new client: %v", err)
-			return
-		}
-	}
-	log.Printf("Sent %d historical messages to new client for board %s", len(msgs), boardId)
-}
 
-// updateBoardState はメッセージの種類に応じてRedisの状態ストアを更新する
-func updateBoardState(boardId string, msg []byte) {
+	if role != RoleViewer {
+		return true
+	}
+
 	var data map[string]interface{}
 	if err := json.Unmarshal(msg, &data); err != nil {
-		return
+		return false
+	}
+	if data == nil {
+		return false
 	}
 
 	msgType, _ := data["type"].(string)
-	key := fmt.Sprintf(boardStateKey, boardId)
-
 	switch msgType {
-	case "draw_step", "text":
-		// 描画・テキストメッセージは履歴に追記する
-		if err := rdb.RPush(ctx, key, string(msg)).Err(); err != nil {
-			log.Printf("Redis RPush error: %v", err)
-		}
-	case "undo":
-		// 指定IDの全メッセージを履歴から削除する
-		id, _ := data["id"].(string)
-		if id != "" {
-			removeFromBoardState(boardId, id)
-		}
-	case "clear":
-		// 履歴を全消去する
-		if err := rdb.Del(ctx, key).Err(); err != nil {
-			log.Printf("Redis Del error: %v", err)
+	case "draw_step", "text", "clear", "undo":
+		return false
+	default:
+		return true
+	}
+}
+
+func removeBoardClient(boardId string, client *wsClient) {
+	clientsMu.Lock()
+	defer clientsMu.Unlock()
+
+	clients, exists := boardClients[boardId]
+	if !exists {
+		return
+	}
+
+	delete(clients, client)
+	if len(clients) == 0 {
+		delete(boardClients, boardId)
+	}
+}
+
+func closeBoardClients(boardId string) {
+	clientsMu.Lock()
+	clients := boardClients[boardId]
+	delete(boardClients, boardId)
+	clientsMu.Unlock()
+
+	for client := range clients {
+		if err := client.close(); err != nil {
+			log.Printf("Failed to close client for deleted board %s: %v", boardId, err)
 		}
 	}
 }
 
-// removeFromBoardState は指定IDに対応する全メッセージを状態ストアから削除する
-func removeFromBoardState(boardId, id string) {
+// sendStateToBoardClient は新たに接続したクライアントに保存済みの状態を全て送信する
+func sendStateToBoardClient(client *wsClient, boardId string) error {
 	key := fmt.Sprintf(boardStateKey, boardId)
 	msgs, err := rdb.LRange(ctx, key, 0, -1).Result()
 	if err != nil {
 		log.Printf("Redis LRange error: %v", err)
-		return
+		return nil
 	}
 
-	// 一旦全削除し、対象ID以外を再登録する
-	if err := rdb.Del(ctx, key).Err(); err != nil {
-		log.Printf("Redis Del error: %v", err)
-		return
-	}
 	for _, msg := range msgs {
-		var data map[string]interface{}
-		if err := json.Unmarshal([]byte(msg), &data); err != nil {
-			rdb.RPush(ctx, key, msg)
-			continue
+		if err := client.writeMessage(websocket.TextMessage, []byte(msg)); err != nil {
+			log.Printf("Error sending state to new client: %v", err)
+			return err
 		}
-		if dataId, ok := data["id"].(string); ok && dataId == id {
-			continue // このIDは削除対象なのでスキップ
-		}
-		rdb.RPush(ctx, key, msg)
 	}
+
+	log.Printf(
+		"Sent %d historical messages to new client for board %s",
+		len(msgs),
+		boardId,
+	)
+	return nil
+}
+
+const updateBoardStateScript = `
+if redis.call('EXISTS', KEYS[1]) == 0 then
+	return 0
+end
+
+local messageType = ARGV[1]
+if messageType == 'draw_step' or messageType == 'text' then
+	redis.call('RPUSH', KEYS[2], ARGV[2])
+elseif messageType == 'clear' then
+	redis.call('DEL', KEYS[2])
+elseif messageType == 'undo' then
+	local id = ARGV[3]
+	local messages = redis.call('LRANGE', KEYS[2], 0, -1)
+	for _, message in ipairs(messages) do
+		local ok, data = pcall(cjson.decode, message)
+		if ok and type(data) == 'table' and type(data.id) == 'string' and data.id == id then
+			redis.call('LREM', KEYS[2], 0, message)
+		end
+	end
+end
+
+return 1
+`
+
+// updateBoardState はボードの存在を確認し、メッセージ種別に応じて状態ストアを更新する。
+func updateBoardState(boardId string, msg []byte) bool {
+	var data map[string]interface{}
+	if err := json.Unmarshal(msg, &data); err != nil {
+		return false
+	}
+	if data == nil {
+		return false
+	}
+
+	msgType, _ := data["type"].(string)
+	switch msgType {
+	case "draw_step", "text":
+		return updateBoardStateInRedis(boardId, msgType, msg, "")
+	case "undo":
+		id, _ := data["id"].(string)
+		if id == "" {
+			return false
+		}
+		return removeFromBoardState(boardId, id)
+	case "clear":
+		return updateBoardStateInRedis(boardId, msgType, msg, "")
+	default:
+		return true
+	}
+}
+
+func updateBoardStateInRedis(boardId, msgType string, msg []byte, id string) bool {
+	result, err := rdb.Eval(ctx, updateBoardStateScript, []string{
+		fmt.Sprintf(boardMetaKey, boardId),
+		fmt.Sprintf(boardStateKey, boardId),
+	}, msgType, string(msg), id).Int64()
+	if err != nil {
+		log.Printf("Redis state update error for board %s: %v", boardId, err)
+		return false
+	}
+	if result != 0 && result != 1 {
+		log.Printf("Unexpected Redis state update result for board %s: %d", boardId, result)
+	}
+	return result == 1
+}
+
+func removeFromBoardState(boardId, id string) bool {
+	return updateBoardStateInRedis(boardId, "undo", nil, id)
+}
+
+func boardExists(boardId string) (bool, error) {
+	exists, err := rdb.Exists(ctx, fmt.Sprintf(boardMetaKey, boardId)).Result()
+	return exists > 0, err
 }
 
 // addBoardIdToMessage はメッセージにboardIdフィールドを追加する
-func addBoardIdToMessage(msg []byte, boardId string) string {
+func addBoardIdToMessage(msg []byte, boardId string) (string, error) {
 	var data map[string]interface{}
+
+	// JSONとして解析できるか確認
 	if err := json.Unmarshal(msg, &data); err != nil {
-		return string(msg)
+		return "", fmt.Errorf("invalid JSON: %w", err)
 	}
+
+	// JSONオブジェクト以外（nullなど）を拒否
+	if data == nil {
+		return "", fmt.Errorf("message must be a JSON object")
+	}
+
+	// boardIdを追加（既存の場合は上書き）
 	data["boardId"] = boardId
-	jsonMsg, _ := json.Marshal(data)
-	return string(jsonMsg)
+
+	// JSONに変換
+	jsonMsg, err := json.Marshal(data)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal message: %w", err)
+	}
+
+	return string(jsonMsg), nil
 }
 
 func handleRedisPubSub() {
-	pubsub := rdb.Subscribe(ctx, channelName)
+	pubsub := rdb.Subscribe(ctx, channelName, boardDeletedChannelName)
 	defer pubsub.Close()
 
 	// チャンネルからのメッセージを取得
 	ch := pubsub.Channel()
 
 	for msg := range ch {
+		if msg.Channel == boardDeletedChannelName {
+			if msg.Payload == "" {
+				log.Printf("Received board-deleted notification without a board ID")
+				continue
+			}
+			closeBoardClients(msg.Payload)
+			continue
+		}
+		if msg.Channel != channelName {
+			continue
+		}
 		// Redisから受け取ったメッセージを、対応するボードのクライアントに送信
 		broadcastToLocalClients([]byte(msg.Payload))
 	}
+}
+
+func publishBoardDeleted(boardId string) error {
+	return rdb.Publish(ctx, boardDeletedChannelName, boardId).Err()
 }
 
 func broadcastToLocalClients(msg []byte) {
@@ -215,21 +375,28 @@ func broadcastToLocalClients(msg []byte) {
 		return
 	}
 
+	if data == nil {
+		return
+	}
+
 	boardId, ok := data["boardId"].(string)
 	if !ok {
 		boardId = "default"
 	}
 
 	clientsMu.Lock()
-	defer clientsMu.Unlock()
+	clients := make([]*wsClient, 0, len(boardClients[boardId]))
+	for client := range boardClients[boardId] {
+		clients = append(clients, client)
+	}
+	clientsMu.Unlock()
 
-	if clients, exists := boardClients[boardId]; exists {
-		for client := range clients {
-			err := client.WriteMessage(websocket.TextMessage, msg)
-			if err != nil {
-				log.Printf("Write error: %v", err)
-				client.Close()
-				delete(clients, client)
+	for _, client := range clients {
+		if err := client.writeMessage(websocket.TextMessage, msg); err != nil {
+			log.Printf("Write error: %v", err)
+			removeBoardClient(boardId, client)
+			if closeErr := client.close(); closeErr != nil {
+				log.Printf("Close error: %v", closeErr)
 			}
 		}
 	}
