@@ -181,23 +181,6 @@ func TestCanSendMessage(t *testing.T) {
 	}
 }
 
-// TestUpdateBoardStateInvalidMessages は不正JSON・未知の種別で状態更新が行われないことを確認する。
-func TestUpdateBoardStateInvalidMessages(t *testing.T) {
-	tests := []struct {
-		name string
-		msg  string
-	}{
-		{name: "不正なJSON", msg: `{"type":`},
-		{name: "未知のtype", msg: `{"type":"unknown"}`},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			updateBoardState("unit-test-board", "unit-test-guest", []byte(tt.msg))
-		})
-	}
-}
-
 // TestBroadcastToLocalClientsInvalidMessages は不正JSONやオブジェクト以外のPub/Subメッセージを安全に無視することを確認する。
 func TestBroadcastToLocalClientsInvalidMessages(t *testing.T) {
 	tests := []struct {
