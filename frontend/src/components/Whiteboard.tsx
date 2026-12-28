@@ -655,6 +655,24 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     if (currentStrokeRef.current) {
       const stroke = currentStrokeRef.current;
       setElements((prev) => [...prev, stroke]);
+      if (stroke.points.length === 1 && socketRef.current?.readyState === WebSocket.OPEN) {
+        const point = stroke.points[0];
+        socketRef.current.send(
+          JSON.stringify({
+            type: 'draw_step',
+            clientId: clientIdRef.current,
+            connectionId: connectionIdRef.current,
+            id: stroke.id,
+            undoId: stroke.undoId,
+            x0: point.x,
+            y0: point.y,
+            x1: point.x,
+            y1: point.y,
+            color: stroke.color,
+            width: stroke.width,
+          })
+        );
+      }
       currentStrokeRef.current = null;
       currentStrokePointsRef.current = [];
     }

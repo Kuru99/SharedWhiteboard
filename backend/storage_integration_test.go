@@ -284,12 +284,19 @@ func TestUndoHistoryLimitAndOwnerIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Undo履歴の取得に失敗: %v", err)
 	}
-	var history []string
+	var history []struct {
+		ID     string `json:"id"`
+		UndoID string `json:"undoId"`
+	}
 	if err := json.Unmarshal([]byte(historyJSON), &history); err != nil {
 		t.Fatalf("Undo履歴のJSON解析に失敗: %v", err)
 	}
-	if len(history) != 50 || history[0] != "text-5" || history[49] != "text-54" {
-		t.Fatalf("50件にtrimされた履歴 = %d件, 先頭=%q 末尾=%q", len(history), history[0], history[len(history)-1])
+	if len(history) != 50 {
+		t.Fatalf("50件にtrimされた履歴 = %d件, want 50", len(history))
+	}
+	if history[0].ID != "text-5" || history[49].ID != "text-54" ||
+		history[0].UndoID != "text-5" || history[49].UndoID != "text-54" {
+		t.Fatalf("50件にtrimされた履歴の範囲 = 先頭%+v 末尾%+v", history[0], history[len(history)-1])
 	}
 	for i := 0; i < 50; i++ {
 		updated, id := updateBoardState(boardID, guestA, []byte(`{"type":"undo"}`))
@@ -386,6 +393,31 @@ func TestUndoSeparatesVisualIDsFromOperations(t *testing.T) {
 	if length, err := rdb.LLen(ctx, stateKey).Result(); err != nil || length != 0 {
 		t.Fatalf("複数stepストロークのUndo後の状態数=%d, err=%v; want 0", length, err)
 	}
+
+	for _, message := range []string{
+		`{"type":"draw_step","id":"collision-old","undoId":"shared-operation","x0":0,"y0":0,"x1":1,"y1":1}`,
+		`{"type":"draw_step","id":"collision-new","undoId":"shared-operation","x0":2,"y0":2,"x1":3,"y1":3}`,
+	} {
+		if updated, _ := updateBoardState(boardID, guestID, []byte(message)); !updated {
+			t.Fatalf("undoId衝突の描画追加に失敗: %s", message)
+		}
+	}
+	if updated, id := updateBoardState(boardID, guestID, []byte(`{"type":"undo"}`)); !updated || id != "collision-new" {
+		t.Fatalf("undoId衝突時の最新操作Undo = (%t, %q), want (true, collision-new)", updated, id)
+	}
+	states, err = rdb.LRange(ctx, stateKey, 0, -1).Result()
+	if err != nil || len(states) != 1 {
+		t.Fatalf("undoId衝突のUndo後状態 = %q, err=%v; want 1件", states, err)
+	}
+	var remaining struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(states[0]), &remaining); err != nil || remaining.ID != "collision-old" {
+		t.Fatalf("undoId衝突で別操作が残っていない: remaining=%+v, err=%v", remaining, err)
+	}
+	if updated, id := updateBoardState(boardID, guestID, []byte(`{"type":"undo"}`)); !updated || id != "collision-old" {
+		t.Fatalf("undoId衝突後の次操作Undo = (%t, %q), want (true, collision-old)", updated, id)
+	}
 }
 
 // TestUndoMigratesLegacyHistory は旧List形式の履歴を維持したままUndoできることを確認する。
@@ -456,7 +488,12 @@ func TestUndoSkipsStaleHistoryEntries(t *testing.T) {
 		t.Fatalf("stale履歴が除去されていない: exists=%t, err=%v", exists, err)
 	}
 	historyJSON, err := rdb.HGet(ctx, historyKey, guestB).Result()
-	if err != nil || historyJSON != `["operation-b"]` {
+	var guestBHistory []struct {
+		ID     string `json:"id"`
+		UndoID string `json:"undoId"`
+	}
+	if err != nil || json.Unmarshal([]byte(historyJSON), &guestBHistory) != nil ||
+		len(guestBHistory) != 1 || guestBHistory[0].ID != "text-b" || guestBHistory[0].UndoID != "operation-b" {
 		t.Fatalf("Guest Bの履歴に影響した: history=%q, err=%v", historyJSON, err)
 	}
 	states, err := rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
@@ -528,6 +565,28 @@ func TestClearExpiresPreviousUndoGenerations(t *testing.T) {
 	}
 	if length, err := rdb.Exists(ctx, stateKey).Result(); err != nil || length != 1 {
 		t.Fatalf("現世代の描画状態が不正: exists=%d, err=%v", length, err)
+	}
+
+	undoIndexKey := fmt.Sprintf(boardUndoIndexKey, boardID)
+	indexedKeys, err := rdb.SMembers(ctx, undoIndexKey).Result()
+	if err != nil || len(indexedKeys) != 4 {
+		t.Fatalf("複数clear後のUndoインデックス = %q, err=%v; want 4 keys", indexedKeys, err)
+	}
+	if err := rdb.PExpire(ctx, historyKey0, time.Millisecond).Err(); err != nil {
+		t.Fatalf("旧Undo履歴の期限設定に失敗: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if updated, _ := updateBoardState(boardID, guestID, []byte(`{"type":"clear"}`)); !updated {
+		t.Fatal("期限切れインデックス整理用のclearに失敗")
+	}
+	indexedKeys, err = rdb.SMembers(ctx, undoIndexKey).Result()
+	if err != nil || len(indexedKeys) != 3 {
+		t.Fatalf("期限切れキー整理後のUndoインデックス = %q, err=%v; want 3 keys", indexedKeys, err)
+	}
+	for _, key := range indexedKeys {
+		if key == historyKey0 {
+			t.Fatalf("期限切れUndo履歴のインデックスが残っている: %q", key)
+		}
 	}
 }
 

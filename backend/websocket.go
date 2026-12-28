@@ -266,7 +266,6 @@ if messageType == 'draw_step' or messageType == 'text' then
 	end
 	message.undoOwner = owner
 	message.undoId = operationID
-	redis.call('RPUSH', KEYS[2], cjson.encode(message))
 
 	local generation = redis.call('GET', KEYS[3]) or '0'
 	local undoKey = ARGV[6] .. ARGV[4] .. ':' .. generation
@@ -281,40 +280,57 @@ if messageType == 'draw_step' or messageType == 'text' then
 			redis.call('HSET', undoKey, owner, cjson.encode(history))
 			redis.call('SADD', KEYS[4], undoKey)
 			redis.call('DEL', legacyUndoKey)
+			redis.call('SREM', KEYS[4], legacyUndoKey)
+		else
+			redis.call('SREM', KEYS[4], legacyUndoKey)
 		end
 	end
 	history = history or {}
+	local messages = redis.call('LRANGE', KEYS[2], 0, -1)
+	for index, entry in ipairs(history) do
+		if type(entry) == 'string' then
+			for messageIndex = #messages, 1, -1 do
+				local ok, existing = pcall(cjson.decode, messages[messageIndex])
+				if ok and type(existing) == 'table' and existing.undoOwner == owner then
+					local existingOperationID = existing.undoId
+					if type(existingOperationID) ~= 'string' or existingOperationID == '' then
+						existingOperationID = existing.id
+					end
+					if existingOperationID == entry then
+						history[index] = {id = existing.id, undoId = existingOperationID}
+						break
+					end
+				end
+			end
+		end
+	end
 	local alreadyRegistered = false
-	for _, existingID in ipairs(history) do
-		if existingID == operationID then
+	for _, existing in ipairs(history) do
+		if type(existing) == 'table' and existing.id == id and existing.undoId == operationID then
 			alreadyRegistered = true
 			break
 		end
 	end
 	if not alreadyRegistered then
-		table.insert(history, operationID)
-		if #history > 50 then
-			table.remove(history, 1)
-		end
-		redis.call('HSET', undoKey, owner, cjson.encode(history))
-		redis.call('SADD', KEYS[4], undoKey)
+		table.insert(history, {id = id, undoId = operationID})
 	end
+	if #history > 50 then
+		table.remove(history, 1)
+	end
+	redis.call('HSET', undoKey, owner, cjson.encode(history))
+	redis.call('SADD', KEYS[4], undoKey)
+	redis.call('RPUSH', KEYS[2], cjson.encode(message))
 	redis.call('PUBLISH', ARGV[5], cjson.encode(message))
 elseif messageType == 'clear' then
 	local message = cjson.decode(ARGV[2])
-	local generation = redis.call('GET', KEYS[3]) or '0'
-	local undoKey = ARGV[6] .. ARGV[4] .. ':' .. generation
-	redis.call('EXPIRE', undoKey, ARGV[7])
-	local cleanupKey = ARGV[8] .. ARGV[4]
-	if redis.call('EXISTS', cleanupKey) == 0 then
-		-- One-time cleanup of indexed keys from the previous per-guest List format.
-		for _, indexedKey in ipairs(redis.call('SMEMBERS', KEYS[4])) do
-			if redis.call('TTL', indexedKey) == -1 then
-				redis.call('EXPIRE', indexedKey, ARGV[7])
-			end
+	for _, indexedKey in ipairs(redis.call('SMEMBERS', KEYS[4])) do
+		if redis.call('EXISTS', indexedKey) == 0 then
+			redis.call('SREM', KEYS[4], indexedKey)
+		elseif redis.call('TTL', indexedKey) == -1 then
+			redis.call('EXPIRE', indexedKey, ARGV[7])
 		end
-		redis.call('SET', cleanupKey, '1')
 	end
+	redis.call('DEL', ARGV[8] .. ARGV[4])
 	redis.call('DEL', KEYS[2])
 	redis.call('INCR', KEYS[3])
 	redis.call('PUBLISH', ARGV[5], cjson.encode(message))
@@ -339,24 +355,30 @@ else
 	local legacyUndoKey = ARGV[5] .. ARGV[2] .. ':' .. generation .. ':' .. guestID
 	history = redis.call('LRANGE', legacyUndoKey, 0, -1)
 	if #history == 0 then
+		redis.call('SREM', KEYS[4], legacyUndoKey)
 		return {0, ''}
 	end
 	redis.call('HSET', undoKey, guestID, cjson.encode(history))
 	redis.call('SADD', KEYS[4], undoKey)
 	redis.call('DEL', legacyUndoKey)
+	redis.call('SREM', KEYS[4], legacyUndoKey)
 end
 
 local messages = redis.call('LRANGE', KEYS[2], 0, -1)
-local operations = {}
-for _, message in ipairs(messages) do
-	local ok, data = pcall(cjson.decode, message)
-	if ok and type(data) == 'table' and data.undoOwner == guestID then
-		local operationID = data.undoId
-		if type(operationID) ~= 'string' or operationID == '' then
-			operationID = data.id
-		end
-		if type(operationID) == 'string' then
-			operations[operationID] = data.id
+for index, entry in ipairs(history) do
+	if type(entry) == 'string' then
+		for messageIndex = #messages, 1, -1 do
+			local ok, data = pcall(cjson.decode, messages[messageIndex])
+			if ok and type(data) == 'table' and data.undoOwner == guestID then
+				local operationID = data.undoId
+				if type(operationID) ~= 'string' or operationID == '' then
+					operationID = data.id
+				end
+				if operationID == entry then
+					history[index] = {id = data.id, undoId = operationID}
+					break
+				end
+			end
 		end
 	end
 end
@@ -365,11 +387,15 @@ local selectedID = nil
 local selectedOperationID = nil
 local initialLength = #history
 for attempt = 1, initialLength do
-	local operationID = table.remove(history)
-	local id = operations[operationID]
-	if id then
-		selectedID = id
-		selectedOperationID = operationID
+	local operation = table.remove(history)
+	local id
+	local operationID
+	if type(operation) == 'table' then
+		id = operation.id
+		operationID = operation.undoId
+	end
+	if type(id) == 'string' and type(operationID) == 'string' then
+		local found = false
 		for _, message in ipairs(messages) do
 			local ok, data = pcall(cjson.decode, message)
 			if ok and type(data) == 'table' and data.undoOwner == guestID then
@@ -377,17 +403,25 @@ for attempt = 1, initialLength do
 				if type(messageOperationID) ~= 'string' or messageOperationID == '' then
 					messageOperationID = data.id
 				end
-				if messageOperationID == operationID then
+				if data.id == id and messageOperationID == operationID then
 					redis.call('LREM', KEYS[2], 0, message)
+					found = true
 				end
 			end
 		end
-		break
+		if found then
+			selectedID = id
+			selectedOperationID = operationID
+			break
+		end
 	end
 end
 
 if #history == 0 then
 	redis.call('HDEL', undoKey, guestID)
+	if redis.call('EXISTS', undoKey) == 0 then
+		redis.call('SREM', KEYS[4], undoKey)
+	end
 else
 	redis.call('HSET', undoKey, guestID, cjson.encode(history))
 end

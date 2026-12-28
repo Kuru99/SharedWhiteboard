@@ -569,6 +569,48 @@ func TestWebSocketUndoIsGuestScopedAndUsesServerOperationID(t *testing.T) {
 	if err != nil || len(states) != 0 {
 		t.Fatalf("Guest BのUndo後の状態 = %q, err=%v", states, err)
 	}
+
+	for _, draw := range []string{
+		`{"type":"draw_step","id":"guest-a-first","undoId":"same-undo-id","x0":0,"y0":0,"x1":1,"y1":1}`,
+		`{"type":"draw_step","id":"guest-a-second","undoId":"same-undo-id","x0":2,"y0":2,"x1":2,"y1":2}`,
+	} {
+		writeWebSocketJSON(t, clients[2], draw)
+		for _, conn := range clients {
+			message := readWebSocketJSON(t, conn)
+			if message["type"] != "draw_step" || message["undoId"] != "same-undo-id" {
+				t.Fatalf("Guest AのundoId衝突描画配信 = %v", message)
+			}
+		}
+	}
+	writeWebSocketJSON(t, clients[0], `{"type":"undo"}`)
+	for _, conn := range clients {
+		undo := readWebSocketJSON(t, conn)
+		if undo["type"] != "undo" || undo["id"] != "guest-a-second" ||
+			undo["undoId"] != "same-undo-id" || undo["undoOwner"] != "guest-a" {
+			t.Fatalf("Guest Aの衝突後Undo通知 = %v", undo)
+		}
+	}
+	states, err = rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
+	if err != nil || len(states) != 1 {
+		t.Fatalf("Guest AのUndo後に別操作が残らない: states=%q, err=%v", states, err)
+	}
+	var remainingSameGuest struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(states[0]), &remainingSameGuest); err != nil || remainingSameGuest.ID != "guest-a-first" {
+		t.Fatalf("Guest AのUndo後に残る操作 = %+v, err=%v", remainingSameGuest, err)
+	}
+	writeWebSocketJSON(t, clients[0], `{"type":"undo"}`)
+	for _, conn := range clients {
+		undo := readWebSocketJSON(t, conn)
+		if undo["type"] != "undo" || undo["id"] != "guest-a-first" ||
+			undo["undoId"] != "same-undo-id" || undo["undoOwner"] != "guest-a" {
+			t.Fatalf("Guest Aの2回目Undo通知 = %v", undo)
+		}
+	}
+	if states, err = rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result(); err != nil || len(states) != 0 {
+		t.Fatalf("Guest AのUndo通知後のRedis状態 = %q, err=%v", states, err)
+	}
 }
 
 // TestWebSocketViewerCannotChangeOrBroadcastState はViewerの描画系操作が履歴を変えず、他クライアントにも届かないことを確認する。
