@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -893,6 +894,89 @@ func TestWebSocketServerClientConcurrentWritesAndClose(t *testing.T) {
 	waitForBoardClientCount(t, boardID, 0)
 }
 
+// TestUpdateBoardStateInvalidMessages は不正JSON・未知の種別でRedis状態が変化しないことを確認する。
+func TestUpdateBoardStateInvalidMessages(t *testing.T) {
+	setupTestRedis(t)
+
+	const (
+		boardID    = "ws-invalid-state-message"
+		guestID    = "unit-test-guest"
+		generation = "7"
+	)
+	seedWebSocketBoard(t, Board{ID: boardID, Title: "不正メッセージ", Visibility: VisibilityPublic})
+
+	stateKey := fmt.Sprintf(boardStateKey, boardID)
+	if err := rdb.RPush(ctx, stateKey,
+		`{"type":"draw_step","id":"existing-1"}`,
+		`{"type":"text","id":"existing-2"}`,
+	).Err(); err != nil {
+		t.Fatalf("テスト用ボード状態の保存に失敗: %v", err)
+	}
+	generationKey := fmt.Sprintf(boardUndoGenerationKey, boardID)
+	if err := rdb.Set(ctx, generationKey, generation, 0).Err(); err != nil {
+		t.Fatalf("テスト用Undo世代の保存に失敗: %v", err)
+	}
+	undoHistoryKey := fmt.Sprintf(boardUndoHistoryKey, boardID, generation)
+	if err := rdb.HSet(ctx, undoHistoryKey, guestID, `[{"id":"existing-1","undoId":"existing-1"}]`).Err(); err != nil {
+		t.Fatalf("テスト用Undo履歴の保存に失敗: %v", err)
+	}
+	undoIndexKey := fmt.Sprintf(boardUndoIndexKey, boardID)
+	if err := rdb.SAdd(ctx, undoIndexKey, undoHistoryKey).Err(); err != nil {
+		t.Fatalf("テスト用Undo履歴インデックスの保存に失敗: %v", err)
+	}
+
+	type redisStateSnapshot struct {
+		boardState  []string
+		generation  string
+		undoIndex   []string
+		undoHistory map[string]string
+	}
+	readSnapshot := func() redisStateSnapshot {
+		t.Helper()
+		boardState, err := rdb.LRange(ctx, stateKey, 0, -1).Result()
+		if err != nil {
+			t.Fatalf("ボード状態の取得に失敗: %v", err)
+		}
+		gotGeneration, err := rdb.Get(ctx, generationKey).Result()
+		if err != nil {
+			t.Fatalf("Undo世代の取得に失敗: %v", err)
+		}
+		undoIndex, err := rdb.SMembers(ctx, undoIndexKey).Result()
+		if err != nil {
+			t.Fatalf("Undo履歴インデックスの取得に失敗: %v", err)
+		}
+		undoHistory, err := rdb.HGetAll(ctx, undoHistoryKey).Result()
+		if err != nil {
+			t.Fatalf("Undo履歴の取得に失敗: %v", err)
+		}
+		return redisStateSnapshot{
+			boardState:  boardState,
+			generation:  gotGeneration,
+			undoIndex:   undoIndex,
+			undoHistory: undoHistory,
+		}
+	}
+	before := readSnapshot()
+
+	tests := []struct {
+		name string
+		msg  string
+	}{
+		{name: "不正なJSON", msg: `{"type":`},
+		{name: "未知のtype", msg: `{"type":"unknown"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			updateBoardState(boardID, guestID, []byte(tt.msg))
+
+			after := readSnapshot()
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("不正メッセージ処理でRedis状態が変化した:\nbefore = %#v\nafter  = %#v", before, after)
+			}
+		})
+	}
+}
+
 // TestWebSocketDisconnectDuringBroadcastDoesNotStopDelivery は配信中の切断後も送信と他クライアントへの配信が継続することを確認する。
 func TestWebSocketDisconnectDuringBroadcastDoesNotStopDelivery(t *testing.T) {
 	const boardID = "ws-disconnect-during-broadcast"
@@ -947,30 +1031,53 @@ func TestWebSocketDisconnectDuringBroadcastDoesNotStopDelivery(t *testing.T) {
 		writeDone <- nil
 	}()
 
-	first := readWebSocketJSON(t, receiver)
-	if first["type"] != "draw_step" {
-		t.Fatalf("切断競合中の初回配信 = %v", first)
+	if err := receiver.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("WebSocket受信期限の設定に失敗: %v", err)
 	}
+	readMessage := func() map[string]interface{} {
+		t.Helper()
+		_, payload, err := receiver.ReadMessage()
+		if err != nil {
+			t.Fatalf("WebSocketメッセージの受信に失敗: %v", err)
+		}
+		var message map[string]interface{}
+		if err := json.Unmarshal(payload, &message); err != nil {
+			t.Fatalf("WebSocketメッセージのJSON解析に失敗: %s: %v", payload, err)
+		}
+		return message
+	}
+	assertMessage := func(message map[string]interface{}, expectedID string) {
+		t.Helper()
+		if message["type"] != "draw_step" || message["id"] != expectedID {
+			t.Fatalf("受信メッセージ = %v, want type=draw_step id=%q", message, expectedID)
+		}
+	}
+
+	firstID := "during-close-0"
+	assertMessage(readMessage(), firstID)
 	if err := disconnecting.Close(); err != nil {
 		t.Fatalf("配信中のクライアント切断に失敗: %v", err)
 	}
 	waitForBoardClientCount(t, boardID, 2)
-	if err := <-writeDone; err != nil {
-		t.Fatalf("切断競合中の送信に失敗: %v", err)
+	for i := 1; i < messageCount; i++ {
+		expectedID := fmt.Sprintf("during-close-%d", i)
+		assertMessage(readMessage(), expectedID)
+	}
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("切断競合中の送信に失敗: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("切断競合中の100件の送信が期限内に終了しなかった")
 	}
 
 	const finalID = "delivery-after-close"
 	writeWebSocketJSON(t, sender, fmt.Sprintf(`{"type":"draw_step","id":%q}`, finalID))
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		message := readWebSocketJSON(t, receiver)
-		if message["id"] == finalID {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("切断後に最終メッセージ %q が配信されなかった", finalID)
-		}
+	if err := receiver.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("最終メッセージの受信期限設定に失敗: %v", err)
 	}
+	assertMessage(readMessage(), finalID)
 }
 
 func performWebSocketTestBoardDelete(boardID, ownerToken string, admin bool) *httptest.ResponseRecorder {

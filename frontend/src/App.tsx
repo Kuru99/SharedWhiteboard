@@ -3,6 +3,7 @@ import Whiteboard from './components/Whiteboard'
 import BoardSelector from './components/BoardSelector'
 import JoinBoardModal from './components/JoinBoardModal'
 import InviteModal from './components/InviteModal'
+import AdminPage from './admin/AdminPage'
 import './App.css'
 
 // ゲストIDをlocalStorageで管理
@@ -48,7 +49,7 @@ const getApiHost = () => {
   return `${protocol}//${window.location.hostname}:8000`
 }
 
-function App() {
+function WhiteboardApp() {
   const [selectedBoardId, setSelectedBoardId] = useState(() => {
     let isReload = false
     if (window.performance) {
@@ -437,6 +438,14 @@ function App() {
       )}
     </div>
   )
+}
+
+function App() {
+  if (new URLSearchParams(window.location.search).has('admin')) {
+    return <AdminPage />
+  }
+
+  return <WhiteboardApp />
 }
 
 export default App
