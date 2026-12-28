@@ -9,6 +9,7 @@ interface LineElement {
   id: string;
   type: 'line';
   undoOwner: string;
+  undoId: string;
   points: Point[];
   color: string;
   width: number;
@@ -18,6 +19,7 @@ interface TextElement {
   id: string;
   type: 'text';
   undoOwner: string;
+  undoId: string;
   x: number;
   y: number;
   text: string;
@@ -64,6 +66,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   const touchStartPan = useRef({ x: 0, y: 0 });
   const touchStartMidpoint = useRef<Point>({ x: 0, y: 0 });
   const panStartPointer = useRef<Point>({ x: 0, y: 0 });
+  const currentUndoId = useRef<string | null>(null);
 
   // RAF描画用Ref（Reactのレンダーサイクルを介さずキャンバスを直接更新）
   const elementsRef = useRef<BoardElement[]>([]);
@@ -274,6 +277,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     elementsRef.current = [];
     currentStrokeRef.current = null;
     currentStrokePointsRef.current = [];
+    currentUndoId.current = null;
 
     const wsHost = getWebSocketHost();
     connectionIdRef.current = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
@@ -306,7 +310,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         } else if (data.type === 'text') {
           handleIncomingText(data);
         } else if (data.type === 'undo') {
-          handleIncomingUndo(data.id, data.undoOwner);
+          handleIncomingUndo(data.id, data.undoOwner, data.undoId);
         } else if (data.type === 'clear') {
           setElements([]);
         }
@@ -427,8 +431,9 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   // 座標はワールド座標（絶対値）で受信 → そのまま使用
   const handleIncomingDrawStep = (data: any) => {
     const { id, undoOwner, x0, y0, x1, y1, color: strokeColor, width: strokeWidth } = data;
+    const undoId = typeof data.undoId === 'string' && data.undoId ? data.undoId : id;
     setElements((prev) => {
-      const index = prev.findIndex((el) => el.id === id && el.undoOwner === undoOwner);
+      const index = prev.findIndex((el) => el.id === id && el.undoOwner === undoOwner && el.undoId === undoId);
       if (index !== -1) {
         const line = prev[index] as LineElement;
         const lastPoint = line.points[line.points.length - 1];
@@ -450,6 +455,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
             id,
             type: 'line',
             undoOwner,
+            undoId,
             points: [
               { x: x0, y: y0 },
               { x: x1, y: y1 },
@@ -464,17 +470,21 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
 
   const handleIncomingText = (data: any) => {
     const { id, undoOwner, x, y, text, color: textColor, fontSize } = data;
+    const undoId = typeof data.undoId === 'string' && data.undoId ? data.undoId : id;
     setElements((prev) => {
-      if (prev.some((el) => el.id === id && el.undoOwner === undoOwner)) return prev;
+      if (prev.some((el) => el.id === id && el.undoOwner === undoOwner && el.undoId === undoId)) return prev;
       return [
         ...prev,
-        { id, type: 'text', undoOwner, x, y, text, color: textColor, fontSize },
+        { id, type: 'text', undoOwner, undoId, x, y, text, color: textColor, fontSize },
       ];
     });
   };
 
-  const handleIncomingUndo = (id: string, undoOwner: string) => {
-    setElements((prev) => prev.filter((el) => el.id !== id || el.undoOwner !== undoOwner));
+  const handleIncomingUndo = (id: string, undoOwner: string, undoId: string) => {
+    const targetUndoId = undoId || id;
+    setElements((prev) => prev.filter((el) => (
+      el.id !== id || el.undoOwner !== undoOwner || el.undoId !== targetUndoId
+    )));
   };
 
   // 4. マウス・タッチ操作ハンドラー
@@ -516,7 +526,9 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
       const worldPos = getWorldCoordinates(e);
       lastPos.current = worldPos;
       const id = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+      const undoId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       currentLineId.current = id;
+      currentUndoId.current = undoId;
 
       // 描画中ストロークをRefで初期化（setElements不要）
       const strokeColor = tool === 'eraser' ? '#ffffff' : color;
@@ -526,6 +538,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         id,
         type: 'line',
         undoOwner: undoOwnerRef.current,
+        undoId,
         points: [worldPos],
         color: strokeColor,
         width: strokeWidth,
@@ -590,6 +603,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     if (lineId) {
       const strokeColor = tool === 'eraser' ? '#ffffff' : color;
       const strokeWidth = tool === 'eraser' ? width * 4 : width;
+      const undoId = currentUndoId.current || lineId;
 
       // setElements()を呼ばず、Refだけ更新 → RAFループが次フレームで描画
       const newPoints = [...currentStrokePointsRef.current, worldPos];
@@ -598,6 +612,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         id: lineId,
         type: 'line',
         undoOwner: undoOwnerRef.current,
+        undoId,
         points: newPoints,
         color: strokeColor,
         width: strokeWidth,
@@ -611,6 +626,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
             clientId: clientIdRef.current,
             connectionId: connectionIdRef.current,
             id: lineId,
+            undoId,
             x0: lastPos.current.x,
             y0: lastPos.current.y,
             x1: worldPos.x,
@@ -645,6 +661,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     setIsDrawing(false);
     setIsPanning(false);
     currentLineId.current = null;
+    currentUndoId.current = null;
   };
 
   // 5. 座標計算ヘルパー
@@ -695,12 +712,14 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
 
     if (textValue.trim() !== '') {
       const textId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+      const undoId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       const fontSize = width * 5; // 太さスライダーを文字サイズに流用
 
       const newText: TextElement = {
         id: textId,
         type: 'text',
         undoOwner: undoOwnerRef.current,
+        undoId,
         x: textInput.worldX,
         y: textInput.worldY,
         text: textValue,
@@ -717,6 +736,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
             clientId: clientIdRef.current,
             connectionId: connectionIdRef.current,
             id: textId,
+            undoId,
             x: textInput.worldX,
             y: textInput.worldY,
             text: textValue,

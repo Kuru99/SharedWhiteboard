@@ -191,6 +191,7 @@ func deleteBoardData(boardId string) error {
 		fmt.Sprintf(boardStateKey, boardId),
 		fmt.Sprintf(boardUndoGenerationKey, boardId),
 		undoIndexKey,
+		fmt.Sprintf(boardUndoLegacyCleanupKey, boardId),
 		fmt.Sprintf(ownerTokenKey, boardId),
 		sessionsKey,
 		invitesKey,
