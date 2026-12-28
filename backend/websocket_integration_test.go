@@ -24,10 +24,27 @@ func setupWebSocketIntegration(t *testing.T) *httptest.Server {
 	setupTestRedis(t)
 	startRedisPubSubForTest(t)
 
+	var handlers sync.WaitGroup
 	mux := http.NewServeMux()
-	mux.HandleFunc("/ws", handleConnections)
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		handlers.Add(1)
+		defer handlers.Done()
+		handleConnections(w, r)
+	})
 	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		server.Close()
+		done := make(chan struct{})
+		go func() {
+			handlers.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("WebSocketハンドラが終了しなかった")
+		}
+	})
 	return server
 }
 
@@ -55,11 +72,11 @@ func startRedisPubSubForTest(t *testing.T) {
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		subscribers, err := rdb.PubSubNumSub(ctx, channelName).Result()
+		subscribers, err := rdb.PubSubNumSub(ctx, channelName, boardDeletedChannelName).Result()
 		if err != nil {
 			t.Fatalf("Pub/Sub購読数の確認に失敗: %v", err)
 		}
-		if subscribers[channelName] == 1 {
+		if subscribers[channelName] == 1 && subscribers[boardDeletedChannelName] == 1 {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -990,5 +1007,61 @@ func TestWebSocketDrawingConcurrentWithBoardDeletionLeavesNoHistory(t *testing.T
 		assertBoardStateKeyAbsent(t, boardID)
 		_ = conn.Close()
 		waitForBoardClientCount(t, boardID, 0)
+	}
+}
+
+// TestWebSocketClientsCloseAfterBoardDeletion は作成者・管理者の削除通知で接続中クライアントが切断・登録解除されることを確認する。
+func TestWebSocketClientsCloseAfterBoardDeletion(t *testing.T) {
+	for _, testCase := range []struct {
+		name  string
+		admin bool
+	}{
+		{name: "作成者削除"},
+		{name: "管理者削除", admin: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			const ownerToken = "ws-close-owner-token"
+			boardID := "ws-close-after-delete-" + testCase.name
+			server := setupWebSocketIntegration(t)
+			seedWebSocketBoard(t, Board{ID: boardID, Title: "切断確認", Visibility: VisibilityPublic})
+			if err := saveOwnerToken(boardID, ownerToken); err != nil {
+				t.Fatalf("作成者トークンの保存に失敗: %v", err)
+			}
+			if testCase.admin {
+				t.Setenv("ADMIN_DELETE_TOKEN", "ws-test-admin-token")
+			}
+
+			clients := make([]*websocket.Conn, 0, 2)
+			for i := 0; i < 2; i++ {
+				conn, response, err := dialWebSocketTest(t, server, boardID, "")
+				if err != nil {
+					if response != nil && response.Body != nil {
+						_ = response.Body.Close()
+					}
+					t.Fatalf("クライアント%dの接続に失敗: %v", i+1, err)
+				}
+				clients = append(clients, conn)
+				t.Cleanup(func() { _ = conn.Close() })
+				assertWebSocketRole(t, conn, RoleEditor)
+			}
+			waitForBoardClientCount(t, boardID, 2)
+
+			rec := performWebSocketTestBoardDelete(boardID, ownerToken, testCase.admin)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("削除ステータス = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+			}
+
+			for _, conn := range clients {
+				if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatalf("切断確認用の受信期限設定に失敗: %v", err)
+				}
+				if _, _, err := conn.ReadMessage(); err == nil {
+					t.Fatal("ボード削除後もWebSocket接続が開いたままである")
+				} else if timeoutErr, ok := err.(interface{ Timeout() bool }); ok && timeoutErr.Timeout() {
+					t.Fatalf("ボード削除後のWebSocket切断を確認できなかった: %v", err)
+				}
+			}
+			waitForBoardClientCount(t, boardID, 0)
+		})
 	}
 }

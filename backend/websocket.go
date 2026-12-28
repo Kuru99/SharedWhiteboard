@@ -107,6 +107,15 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("New client connected to board: %s (role: %s)", boardId, role)
 
+	exists, err := boardExists(boardId)
+	if err != nil {
+		log.Printf("Failed to recheck board %s after WebSocket registration: %v", boardId, err)
+		return
+	}
+	if !exists {
+		return
+	}
+
 	for {
 		// クライアントからメッセージを受信
 		_, msg, err := ws.ReadMessage()
@@ -139,8 +148,10 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// 正常なメッセージだけ状態ストアを更新
-		updateBoardState(boardId, msg)
+		// 状態更新に成功した場合だけ配信する
+		if !updateBoardState(boardId, msg) {
+			continue
+		}
 
 		// Redis Pub/Subで配信
 		err = rdb.Publish(ctx, channelName, msgWithBoard).Err()
@@ -191,6 +202,19 @@ func removeBoardClient(boardId string, client *wsClient) {
 	}
 }
 
+func closeBoardClients(boardId string) {
+	clientsMu.Lock()
+	clients := boardClients[boardId]
+	delete(boardClients, boardId)
+	clientsMu.Unlock()
+
+	for client := range clients {
+		if err := client.close(); err != nil {
+			log.Printf("Failed to close client for deleted board %s: %v", boardId, err)
+		}
+	}
+}
+
 // sendStateToBoardClient は新たに接続したクライアントに保存済みの状態を全て送信する
 func sendStateToBoardClient(client *wsClient, boardId string) error {
 	key := fmt.Sprintf(boardStateKey, boardId)
@@ -215,59 +239,79 @@ func sendStateToBoardClient(client *wsClient, boardId string) error {
 	return nil
 }
 
-// updateBoardState はメッセージの種類に応じてRedisの状態ストアを更新する
-func updateBoardState(boardId string, msg []byte) {
+const updateBoardStateScript = `
+if redis.call('EXISTS', KEYS[1]) == 0 then
+	return 0
+end
+
+local messageType = ARGV[1]
+if messageType == 'draw_step' or messageType == 'text' then
+	redis.call('RPUSH', KEYS[2], ARGV[2])
+elseif messageType == 'clear' then
+	redis.call('DEL', KEYS[2])
+elseif messageType == 'undo' then
+	local id = ARGV[3]
+	local messages = redis.call('LRANGE', KEYS[2], 0, -1)
+	for _, message in ipairs(messages) do
+		local ok, data = pcall(cjson.decode, message)
+		if ok and type(data) == 'table' and type(data.id) == 'string' and data.id == id then
+			redis.call('LREM', KEYS[2], 0, message)
+		end
+	end
+end
+
+return 1
+`
+
+// updateBoardState はボードの存在を確認し、メッセージ種別に応じて状態ストアを更新する。
+func updateBoardState(boardId string, msg []byte) bool {
 	var data map[string]interface{}
 	if err := json.Unmarshal(msg, &data); err != nil {
-		return
+		return false
+	}
+	if data == nil {
+		return false
 	}
 
 	msgType, _ := data["type"].(string)
-	key := fmt.Sprintf(boardStateKey, boardId)
-
 	switch msgType {
 	case "draw_step", "text":
-		// 描画・テキストメッセージは履歴に追記する
-		if err := rdb.RPush(ctx, key, string(msg)).Err(); err != nil {
-			log.Printf("Redis RPush error: %v", err)
-		}
-
+		return updateBoardStateInRedis(boardId, msgType, msg, "")
 	case "undo":
-		// 指定IDの全メッセージを履歴から削除する
 		id, _ := data["id"].(string)
-		if id != "" {
-			removeFromBoardState(boardId, id)
+		if id == "" {
+			return false
 		}
-
+		return removeFromBoardState(boardId, id)
 	case "clear":
-		// 履歴を全消去する
-		if err := rdb.Del(ctx, key).Err(); err != nil {
-			log.Printf("Redis Del error: %v", err)
-		}
+		return updateBoardStateInRedis(boardId, msgType, msg, "")
+	default:
+		return true
 	}
 }
 
-// removeFromBoardState は指定IDに対応する全メッセージを状態ストアから削除する
-func removeFromBoardState(boardId, id string) {
-	key := fmt.Sprintf(boardStateKey, boardId)
-	msgs, err := rdb.LRange(ctx, key, 0, -1).Result()
+func updateBoardStateInRedis(boardId, msgType string, msg []byte, id string) bool {
+	result, err := rdb.Eval(ctx, updateBoardStateScript, []string{
+		fmt.Sprintf(boardMetaKey, boardId),
+		fmt.Sprintf(boardStateKey, boardId),
+	}, msgType, string(msg), id).Int64()
 	if err != nil {
-		log.Printf("Redis LRange error: %v", err)
-		return
+		log.Printf("Redis state update error for board %s: %v", boardId, err)
+		return false
 	}
-
-	for _, msg := range msgs {
-		var data map[string]interface{}
-		if err := json.Unmarshal([]byte(msg), &data); err != nil {
-			continue
-		}
-
-		if dataId, ok := data["id"].(string); ok && dataId == id {
-			if err := rdb.LRem(ctx, key, 0, msg).Err(); err != nil {
-				log.Printf("Redis LRem error: %v", err)
-			}
-		}
+	if result != 0 && result != 1 {
+		log.Printf("Unexpected Redis state update result for board %s: %d", boardId, result)
 	}
+	return result == 1
+}
+
+func removeFromBoardState(boardId, id string) bool {
+	return updateBoardStateInRedis(boardId, "undo", nil, id)
+}
+
+func boardExists(boardId string) (bool, error) {
+	exists, err := rdb.Exists(ctx, fmt.Sprintf(boardMetaKey, boardId)).Result()
+	return exists > 0, err
 }
 
 // addBoardIdToMessage はメッセージにboardIdフィールドを追加する
@@ -297,16 +341,31 @@ func addBoardIdToMessage(msg []byte, boardId string) (string, error) {
 }
 
 func handleRedisPubSub() {
-	pubsub := rdb.Subscribe(ctx, channelName)
+	pubsub := rdb.Subscribe(ctx, channelName, boardDeletedChannelName)
 	defer pubsub.Close()
 
 	// チャンネルからのメッセージを取得
 	ch := pubsub.Channel()
 
 	for msg := range ch {
+		if msg.Channel == boardDeletedChannelName {
+			if msg.Payload == "" {
+				log.Printf("Received board-deleted notification without a board ID")
+				continue
+			}
+			closeBoardClients(msg.Payload)
+			continue
+		}
+		if msg.Channel != channelName {
+			continue
+		}
 		// Redisから受け取ったメッセージを、対応するボードのクライアントに送信
 		broadcastToLocalClients([]byte(msg.Payload))
 	}
+}
+
+func publishBoardDeleted(boardId string) error {
+	return rdb.Publish(ctx, boardDeletedChannelName, boardId).Err()
 }
 
 func broadcastToLocalClients(msg []byte) {

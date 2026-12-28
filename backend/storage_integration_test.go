@@ -149,6 +149,7 @@ func TestUpdateBoardStateHistoryOperations(t *testing.T) {
 	setupTestRedis(t)
 
 	const boardID = "storage-history"
+	seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPublic})
 	key := fmt.Sprintf(boardStateKey, boardID)
 	messages := []string{
 		`{"type":"draw_step","id":"shape-a","step":1}`,
@@ -193,6 +194,7 @@ func TestUndoConcurrentWithDrawPreservesUnrelatedMessages(t *testing.T) {
 	setupTestRedis(t)
 
 	const boardID = "storage-undo-concurrent"
+	seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPublic})
 	for iteration := 0; iteration < 200; iteration++ {
 		if err := rdb.Del(ctx, fmt.Sprintf(boardStateKey, boardID)).Err(); err != nil {
 			t.Fatalf("反復 %d の履歴初期化に失敗: %v", iteration, err)

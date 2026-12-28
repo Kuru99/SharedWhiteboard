@@ -84,6 +84,12 @@ func handleAdminDeleteBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := publishBoardDeleted(req.BoardID); err != nil {
+		log.Printf("Admin delete: failed to publish board deletion: %v", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]string{
