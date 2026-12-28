@@ -187,7 +187,7 @@ func TestUndoConcurrentWithDrawPreservesUnrelatedMessages(t *testing.T) {
 	setupTestRedis(t)
 
 	const boardID = "storage-undo-concurrent"
-	for iteration := 0; iteration < 20; iteration++ {
+	for iteration := 0; iteration < 200; iteration++ {
 		if err := rdb.Del(ctx, fmt.Sprintf(boardStateKey, boardID)).Err(); err != nil {
 			t.Fatalf("反復 %d の履歴初期化に失敗: %v", iteration, err)
 		}
@@ -213,8 +213,7 @@ func TestUndoConcurrentWithDrawPreservesUnrelatedMessages(t *testing.T) {
 			t.Fatalf("反復 %d の履歴取得に失敗: %v", iteration, err)
 		}
 		if len(got) != 8 {
-			t.Errorf("反復 %d のundo後履歴件数 = %d, want 8: %q", iteration, len(got), got)
-			continue
+			t.Fatalf("反復 %d のundo後履歴件数 = %d, want 8: %q", iteration, len(got), got)
 		}
 		seen := make(map[string]bool, len(got))
 		for _, message := range got {
@@ -222,19 +221,18 @@ func TestUndoConcurrentWithDrawPreservesUnrelatedMessages(t *testing.T) {
 				ID string `json:"id"`
 			}
 			if err := json.Unmarshal([]byte(message), &item); err != nil {
-				t.Errorf("反復 %d の履歴JSONが不正: %q: %v", iteration, message, err)
-				continue
+				t.Fatalf("反復 %d の履歴JSONが不正: %q: %v", iteration, message, err)
 			}
 			seen[item.ID] = true
 		}
 		for draw := 0; draw < 8; draw++ {
 			id := fmt.Sprintf("keep-%d-%d", iteration, draw)
 			if !seen[id] {
-				t.Errorf("反復 %d でundo対象外の描画 %q が失われた: %q", iteration, id, got)
+				t.Fatalf("反復 %d でundo対象外の描画 %q が失われた: %q", iteration, id, got)
 			}
 		}
 		if seen["undo-target"] {
-			t.Errorf("反復 %d でundo対象が残った: %q", iteration, got)
+			t.Fatalf("反復 %d でundo対象が残った: %q", iteration, got)
 		}
 	}
 }
