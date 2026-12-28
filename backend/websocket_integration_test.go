@@ -874,7 +874,7 @@ func TestWebSocketDrawsAfterBoardDeletionAreIgnored(t *testing.T) {
 				t.Fatalf("作成者トークンの保存に失敗: %v", err)
 			}
 			if testCase.admin {
-				t.Setenv("ADMIN_DELETE_TOKEN", "ws-test-admin-token")
+				t.Setenv("ADMIN_TOKEN", "ws-test-admin-token")
 			}
 
 			clients := make([]*websocket.Conn, 0, 2)
@@ -1028,7 +1028,7 @@ func TestWebSocketClientsCloseAfterBoardDeletion(t *testing.T) {
 				t.Fatalf("作成者トークンの保存に失敗: %v", err)
 			}
 			if testCase.admin {
-				t.Setenv("ADMIN_DELETE_TOKEN", "ws-test-admin-token")
+				t.Setenv("ADMIN_TOKEN", "ws-test-admin-token")
 			}
 
 			clients := make([]*websocket.Conn, 0, 2)

@@ -26,12 +26,12 @@ func TestAPI管理者認証(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := setupAPITest(t)
-			t.Setenv("ADMIN_DELETE_TOKEN", tt.configured)
+			t.Setenv("ADMIN_TOKEN", tt.configured)
 			headers := map[string]string{}
 			if tt.provided != "" {
 				headers["X-Admin-Token"] = tt.provided
 			}
-			response := requestAPITest(t, server, http.MethodPost, "/api/admin/boards/list", "", headers)
+			response := requestAPITest(t, server, http.MethodGet, "/api/admin/boards", "", headers)
 			assertAPITestStatus(t, response, tt.wantStatus)
 			if tt.wantStatus == http.StatusOK {
 				var boards []json.RawMessage
@@ -50,11 +50,11 @@ func TestAPI管理者認証(t *testing.T) {
 // TestAPI管理者一覧 は認証済み管理者一覧に公開・非公開ボードの両方が含まれることを確認する。
 func TestAPI管理者一覧(t *testing.T) {
 	server := setupAPITest(t)
-	t.Setenv("ADMIN_DELETE_TOKEN", "admin-secret")
+	t.Setenv("ADMIN_TOKEN", "admin-secret")
 	seedAPITestBoard(t, Board{ID: "admin-public", Title: "公開", Visibility: VisibilityPublic, OwnerID: "owner-a"})
 	seedAPITestBoard(t, Board{ID: "admin-private", Title: "非公開", Visibility: VisibilityPrivate, OwnerID: "owner-b"})
 
-	response := requestAPITest(t, server, http.MethodPost, "/api/admin/boards/list", "",
+	response := requestAPITest(t, server, http.MethodGet, "/api/admin/boards", "",
 		map[string]string{"X-Admin-Token": "admin-secret"})
 	assertAPITestStatus(t, response, http.StatusOK)
 	var boards []struct {
@@ -76,7 +76,7 @@ func TestAPI管理者一覧(t *testing.T) {
 func TestAPI管理者削除(t *testing.T) {
 	t.Run("認証済み削除", func(t *testing.T) {
 		server := setupAPITest(t)
-		t.Setenv("ADMIN_DELETE_TOKEN", "admin-secret")
+		t.Setenv("ADMIN_TOKEN", "admin-secret")
 		board := Board{ID: "admin-delete", Title: "削除対象", Visibility: VisibilityPublic, OwnerID: "owner-a"}
 		seedAPITestBoard(t, board)
 		if err := rdb.RPush(ctx, fmt.Sprintf(boardStateKey, board.ID), `{"type":"draw_step"}`).Err(); err != nil {
@@ -136,7 +136,7 @@ func TestAPI管理者削除(t *testing.T) {
 
 	t.Run("認証失敗", func(t *testing.T) {
 		server := setupAPITest(t)
-		t.Setenv("ADMIN_DELETE_TOKEN", "admin-secret")
+		t.Setenv("ADMIN_TOKEN", "admin-secret")
 		seedAPITestBoard(t, Board{ID: "admin-delete-denied", Title: "削除しない", Visibility: VisibilityPrivate, OwnerID: "owner-a"})
 		response := requestAPITest(t, server, http.MethodPost, "/api/admin/boards/delete",
 			`{"boardId":"admin-delete-denied"}`, map[string]string{"X-Admin-Token": "wrong"})

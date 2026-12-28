@@ -50,8 +50,8 @@ export default function AdminPage() {
     setMessage('')
 
     try {
-      const response = await fetch(`${apiHost}/api/admin/boards/list`, {
-        method: 'POST',
+      const response = await fetch(`${apiHost}/api/admin/boards`, {
+        method: 'GET',
         headers: {
           'X-Admin-Token': token,
         },
