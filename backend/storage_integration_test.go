@@ -367,3 +367,81 @@ func TestDeleteBoardRemovesAssociatedRedisData(t *testing.T) {
 		}
 	}
 }
+
+// TestDeleteBoardRejectsUntrackedLegacyTokens は集合未登録の旧セッション・招待が残っていても、削除後の接続と招待使用が404になることを確認する。
+func TestDeleteBoardRejectsUntrackedLegacyTokens(t *testing.T) {
+	const (
+		boardID     = "storage-delete-untracked-tokens"
+		ownerToken  = "storage-untracked-owner"
+		session     = "storage-untracked-session"
+		inviteToken = "storage-untracked-invite"
+	)
+	server := setupWebSocketIntegration(t)
+	seedWebSocketBoard(t, Board{ID: boardID, Title: "旧トークン", Visibility: VisibilityPrivate})
+	if err := saveOwnerToken(boardID, ownerToken); err != nil {
+		t.Fatalf("作成者トークンの保存に失敗: %v", err)
+	}
+
+	sessionData, err := json.Marshal(Session{
+		BoardID: boardID, Role: RoleEditor, GuestID: "legacy-guest", CreatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("旧セッションJSONの作成に失敗: %v", err)
+	}
+	if err := rdb.Set(ctx, fmt.Sprintf(sessionKey, session), sessionData, time.Hour).Err(); err != nil {
+		t.Fatalf("集合未登録セッションの保存に失敗: %v", err)
+	}
+	inviteData, err := json.Marshal(InviteToken{
+		BoardID: boardID, Role: RoleViewer, CreatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("旧招待JSONの作成に失敗: %v", err)
+	}
+	if err := rdb.Set(ctx, fmt.Sprintf(inviteTokenKey, inviteToken), inviteData, 0).Err(); err != nil {
+		t.Fatalf("集合未登録招待の保存に失敗: %v", err)
+	}
+	for _, indexKey := range []string{
+		fmt.Sprintf(boardSessionsKey, boardID),
+		fmt.Sprintf(boardInvitesKey, boardID),
+	} {
+		for _, token := range []string{session, inviteToken} {
+			member, err := rdb.SIsMember(ctx, indexKey, token).Result()
+			if err != nil || member {
+				t.Fatalf("旧トークンが記録用集合 %q に登録されている: token=%q, member=%t, err=%v", indexKey, token, member, err)
+			}
+		}
+	}
+
+	deleteRequest := httptest.NewRequest(http.MethodPost, "/api/boards/delete",
+		strings.NewReader(fmt.Sprintf(`{"boardId":%q,"owner_token":%q}`, boardID, ownerToken)))
+	deleteRecorder := httptest.NewRecorder()
+	handleDeleteBoard(deleteRecorder, deleteRequest)
+	if deleteRecorder.Code != http.StatusOK {
+		t.Fatalf("ボード削除ステータス = %d, want %d: %s", deleteRecorder.Code, http.StatusOK, deleteRecorder.Body.String())
+	}
+
+	conn, response, err := dialWebSocketTest(t, server, boardID, session)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if err == nil {
+		t.Fatal("削除済みボードへの旧セッション接続が成功した")
+	}
+	if response == nil {
+		t.Fatalf("旧セッション接続のHTTP応答がない: %v", err)
+	}
+	if response.StatusCode != http.StatusNotFound {
+		t.Errorf("削除済みボードへのWebSocketステータス = %d, want %d", response.StatusCode, http.StatusNotFound)
+	}
+	_ = response.Body.Close()
+	assertWebSocketBoardNotStored(t, boardID)
+
+	inviteRequest := httptest.NewRequest(http.MethodPost, "/api/boards/invite/use",
+		strings.NewReader(fmt.Sprintf(`{"invite_token":%q,"guest_id":"legacy-guest"}`, inviteToken)))
+	inviteRecorder := httptest.NewRecorder()
+	handleUseInvite(inviteRecorder, inviteRequest)
+	if inviteRecorder.Code != http.StatusNotFound {
+		t.Errorf("削除済みボードへの旧招待利用ステータス = %d, want %d: %s",
+			inviteRecorder.Code, http.StatusNotFound, inviteRecorder.Body.String())
+	}
+}

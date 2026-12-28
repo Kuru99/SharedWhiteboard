@@ -757,3 +757,238 @@ func TestWebSocketDisconnectDuringBroadcastDoesNotStopDelivery(t *testing.T) {
 		}
 	}
 }
+
+func performWebSocketTestBoardDelete(boardID, ownerToken string, admin bool) *httptest.ResponseRecorder {
+	path := "/api/boards/delete"
+	body := fmt.Sprintf(`{"boardId":%q,"owner_token":%q}`, boardID, ownerToken)
+	if admin {
+		path = "/api/admin/boards/delete"
+		body = fmt.Sprintf(`{"boardId":%q}`, boardID)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	if admin {
+		req.Header.Set("X-Admin-Token", "ws-test-admin-token")
+	}
+	rec := httptest.NewRecorder()
+	if admin {
+		handleAdminDeleteBoard(rec, req)
+	} else {
+		handleDeleteBoard(rec, req)
+	}
+	return rec
+}
+
+func tryWriteWebSocketMessage(conn *websocket.Conn, message string) error {
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	return conn.WriteMessage(websocket.TextMessage, []byte(message))
+}
+
+func waitForWebSocketErrorAckOrClose(t *testing.T, conn *websocket.Conn) bool {
+	t.Helper()
+	if err := tryWriteWebSocketMessage(conn, "{"); err != nil {
+		return true
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("WebSocket受信期限の設定に失敗: %v", err)
+	}
+	for {
+		_, payload, err := conn.ReadMessage()
+		if err != nil {
+			if timeoutErr, ok := err.(interface{ Timeout() bool }); ok && timeoutErr.Timeout() {
+				t.Fatalf("不正メッセージへの応答または切断を確認できなかった: %v", err)
+			}
+			return true
+		}
+		var response struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(payload, &response); err != nil {
+			t.Fatalf("WebSocket応答のJSON解析に失敗: %s: %v", payload, err)
+		}
+		if response.Type == "error" {
+			return false
+		}
+	}
+}
+
+func assertWebSocketNoMessageUntilDeadline(t *testing.T, conn *websocket.Conn, boardID string) {
+	t.Helper()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		t.Fatalf("WebSocket非配信確認用期限の設定に失敗: %v", err)
+	}
+	for {
+		_, payload, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		t.Errorf("削除済みボード %q からメッセージが配信された: %s", boardID, payload)
+	}
+}
+
+func assertBoardStateKeyAbsent(t *testing.T, boardID string) {
+	t.Helper()
+	key := fmt.Sprintf(boardStateKey, boardID)
+	exists, err := rdb.Exists(ctx, key).Result()
+	if err != nil {
+		t.Errorf("削除後の履歴キー %q の確認に失敗: %v", key, err)
+	} else if exists != 0 {
+		t.Errorf("削除済みボードの履歴キー %q が作成された", key)
+	}
+}
+
+// TestWebSocketDrawsAfterBoardDeletionAreIgnored は作成者・管理者削除後の描画とテキストが保存・配信されないことを確認する。
+func TestWebSocketDrawsAfterBoardDeletionAreIgnored(t *testing.T) {
+	for _, testCase := range []struct {
+		name  string
+		admin bool
+	}{
+		{name: "作成者削除"},
+		{name: "管理者削除", admin: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			const ownerToken = "ws-delete-owner-token"
+			boardID := "ws-active-delete-" + testCase.name
+			server := setupWebSocketIntegration(t)
+			seedWebSocketBoard(t, Board{ID: boardID, Title: "接続中削除", Visibility: VisibilityPublic})
+			if err := saveOwnerToken(boardID, ownerToken); err != nil {
+				t.Fatalf("作成者トークンの保存に失敗: %v", err)
+			}
+			if testCase.admin {
+				t.Setenv("ADMIN_DELETE_TOKEN", "ws-test-admin-token")
+			}
+
+			clients := make([]*websocket.Conn, 0, 2)
+			for i := 0; i < 2; i++ {
+				conn, response, err := dialWebSocketTest(t, server, boardID, "")
+				if err != nil {
+					if response != nil && response.Body != nil {
+						_ = response.Body.Close()
+					}
+					t.Fatalf("クライアント%dの接続に失敗: %v", i+1, err)
+				}
+				clients = append(clients, conn)
+				t.Cleanup(func() { _ = conn.Close() })
+				assertWebSocketRole(t, conn, RoleEditor)
+			}
+			waitForBoardClientCount(t, boardID, 2)
+
+			rec := performWebSocketTestBoardDelete(boardID, ownerToken, testCase.admin)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("ボード削除ステータス = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+			}
+
+			for _, message := range []string{
+				`{"type":"draw_step","id":"after-delete-draw"}`,
+				`{"type":"text","id":"after-delete-text","text":"after delete"}`,
+			} {
+				_ = tryWriteWebSocketMessage(clients[0], message)
+			}
+			waitForWebSocketErrorAckOrClose(t, clients[0])
+			assertWebSocketNoMessageUntilDeadline(t, clients[1], boardID)
+			assertBoardStateKeyAbsent(t, boardID)
+
+			for _, conn := range clients {
+				_ = conn.Close()
+			}
+			waitForBoardClientCount(t, boardID, 0)
+		})
+	}
+}
+
+// TestWebSocketDrawingConcurrentWithBoardDeletionLeavesNoHistory は描画送信中に作成者削除を繰り返し、完了後に履歴が残らないことを確認する。
+func TestWebSocketDrawingConcurrentWithBoardDeletionLeavesNoHistory(t *testing.T) {
+	const (
+		iterations  = 5
+		maxMessages = 2000
+		ownerToken  = "ws-concurrent-delete-owner"
+		deleteWait  = 10 * time.Second
+		writerWait  = 10 * time.Second
+	)
+	server := setupWebSocketIntegration(t)
+
+	for iteration := 0; iteration < iterations; iteration++ {
+		boardID := fmt.Sprintf("ws-concurrent-delete-%d", iteration)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "削除と描画の競合", Visibility: VisibilityPublic})
+		if err := saveOwnerToken(boardID, ownerToken); err != nil {
+			t.Fatalf("反復%dの作成者トークン保存に失敗: %v", iteration, err)
+		}
+		conn, response, err := dialWebSocketTest(t, server, boardID, "")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("反復%dのWebSocket接続に失敗: %v", iteration, err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		assertWebSocketRole(t, conn, RoleEditor)
+		waitForBoardClientCount(t, boardID, 1)
+
+		start := make(chan struct{})
+		writerStarted := make(chan struct{})
+		deleteStarted := make(chan struct{})
+		deleteDone := make(chan struct{})
+		deleteResponse := make(chan *httptest.ResponseRecorder, 1)
+		writerDone := make(chan error, 1)
+
+		go func() {
+			<-start
+			close(writerStarted)
+			for messageIndex := 0; messageIndex < maxMessages; messageIndex++ {
+				select {
+				case <-deleteDone:
+					writerDone <- nil
+					return
+				default:
+				}
+				payload := fmt.Sprintf(`{"type":"draw_step","id":"race-%d-%d"}`, iteration, messageIndex)
+				if err := tryWriteWebSocketMessage(conn, payload); err != nil {
+					select {
+					case <-deleteStarted:
+						writerDone <- nil
+					default:
+						writerDone <- fmt.Errorf("削除開始前の描画送信に失敗: %w", err)
+					}
+					return
+				}
+			}
+			writerDone <- nil
+		}()
+
+		go func() {
+			<-start
+			<-writerStarted
+			close(deleteStarted)
+			deleteResponse <- performWebSocketTestBoardDelete(boardID, ownerToken, false)
+			close(deleteDone)
+		}()
+		close(start)
+
+		var deleteRec *httptest.ResponseRecorder
+		select {
+		case deleteRec = <-deleteResponse:
+		case <-time.After(deleteWait):
+			t.Fatalf("反復%dの削除が期限内に完了しなかった", iteration)
+		}
+		if deleteRec.Code != http.StatusOK {
+			t.Fatalf("反復%dの削除ステータス = %d, want %d: %s", iteration, deleteRec.Code, http.StatusOK, deleteRec.Body.String())
+		}
+		select {
+		case err := <-writerDone:
+			if err != nil {
+				t.Fatalf("反復%dの並行描画送信に失敗: %v", iteration, err)
+			}
+		case <-time.After(writerWait):
+			t.Fatalf("反復%dの描画goroutineが期限内に終了しなかった", iteration)
+		}
+
+		if waitForWebSocketErrorAckOrClose(t, conn) {
+			waitForBoardClientCount(t, boardID, 0)
+		}
+		assertBoardStateKeyAbsent(t, boardID)
+		_ = conn.Close()
+		waitForBoardClientCount(t, boardID, 0)
+	}
+}
