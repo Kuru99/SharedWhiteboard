@@ -15,15 +15,19 @@ var (
 	rdb *redis.Client
 
 	// Redisのキー名パターン
-	boardsIndexKey          = "whiteboard-boards"      // パブリックボードのリスト
-	allBoardsKey            = "whiteboard-boards-all"  // 全ボード（パブリック+プライベート）
-	boardStateKey           = "whiteboard-state:%s"    // ボードの描画状態（%sはboardId）
-	boardMetaKey            = "whiteboard-board:%s"    // ボードのメタデータ（%sはboardId）
-	sessionKey              = "whiteboard-session:%s"  // アクセスセッション（%sはtoken）
-	boardSessionsKey        = "whiteboard-sessions:%s" // ボードに紐づくセッショントークン（%sはboardId）
-	inviteTokenKey          = "whiteboard-invite:%s"   // 招待トークン（%sはtoken）
-	boardInvitesKey         = "whiteboard-invites:%s"  // ボードに紐づく招待トークン（%sはboardId）
-	ownerTokenKey           = "whiteboard-owner:%s"    // 作成者トークンのハッシュ（%sはboardId）
+	boardsIndexKey          = "whiteboard-boards"             // パブリックボードのリスト
+	allBoardsKey            = "whiteboard-boards-all"         // 全ボード（パブリック+プライベート）
+	boardStateKey           = "whiteboard-state:%s"           // ボードの描画状態（%sはboardId）
+	boardMetaKey            = "whiteboard-board:%s"           // ボードのメタデータ（%sはboardId）
+	boardUndoGenerationKey  = "whiteboard-undo-generation:%s" // Undo履歴の世代（%sはboardId）
+	boardUndoIndexKey       = "whiteboard-undo-index:%s"      // Undo履歴キー一覧（%sはboardId）
+	boardUndoHistoryPrefix  = "whiteboard-undo:"
+	boardUndoHistoryKey     = boardUndoHistoryPrefix + "%s:%s:%s" // Undo履歴（boardId, generation, guestId）
+	sessionKey              = "whiteboard-session:%s"             // アクセスセッション（%sはtoken）
+	boardSessionsKey        = "whiteboard-sessions:%s"            // ボードに紐づくセッショントークン（%sはboardId）
+	inviteTokenKey          = "whiteboard-invite:%s"              // 招待トークン（%sはtoken）
+	boardInvitesKey         = "whiteboard-invites:%s"             // ボードに紐づく招待トークン（%sはboardId）
+	ownerTokenKey           = "whiteboard-owner:%s"               // 作成者トークンのハッシュ（%sはboardId）
 	channelName             = "whiteboard-draw"
 	boardDeletedChannelName = "whiteboard-board-deleted"
 )

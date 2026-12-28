@@ -117,7 +117,7 @@ func handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid visibility", http.StatusBadRequest)
 		return
 	}
-	if req.OwnerID == "" {
+	if strings.TrimSpace(req.OwnerID) == "" {
 		req.OwnerID = "anonymous"
 	}
 
@@ -188,7 +188,7 @@ func handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleJoinBoard はパスワードでボードに入室してセッショントークンを返す
+// handleJoinBoard は公開参加またはパスワード入室のSessionトークンを発行する。
 func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
@@ -216,6 +216,10 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 
 	if board.Visibility == VisibilityPublic {
 		// パブリックボードは自動でeditor
+		if strings.TrimSpace(req.GuestID) == "" {
+			http.Error(w, "Guest ID is required", http.StatusBadRequest)
+			return
+		}
 		token, err := createSession(req.BoardID, RoleEditor, req.GuestID)
 		if err != nil {
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -243,6 +247,10 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 		role = RoleViewer
 	default:
 		http.Error(w, "Invalid password", http.StatusUnauthorized)
+		return
+	}
+	if strings.TrimSpace(req.GuestID) == "" {
+		http.Error(w, "Guest ID is required", http.StatusBadRequest)
 		return
 	}
 
@@ -341,6 +349,10 @@ func handleUseInvite(w http.ResponseWriter, r *http.Request) {
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.GuestID) == "" {
+		http.Error(w, "Guest ID is required", http.StatusBadRequest)
 		return
 	}
 

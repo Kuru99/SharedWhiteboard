@@ -181,7 +181,7 @@ func TestCanSendMessage(t *testing.T) {
 	}
 }
 
-// TestUpdateBoardStateInvalidMessages は不正JSON・未知の種別・IDなしundoで状態更新が行われないことを確認する。
+// TestUpdateBoardStateInvalidMessages は不正JSON・未知の種別で状態更新が行われないことを確認する。
 func TestUpdateBoardStateInvalidMessages(t *testing.T) {
 	tests := []struct {
 		name string
@@ -189,12 +189,11 @@ func TestUpdateBoardStateInvalidMessages(t *testing.T) {
 	}{
 		{name: "不正なJSON", msg: `{"type":`},
 		{name: "未知のtype", msg: `{"type":"unknown"}`},
-		{name: "idのないundo", msg: `{"type":"undo"}`},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			updateBoardState("unit-test-board", []byte(tt.msg))
+			updateBoardState("unit-test-board", "unit-test-guest", []byte(tt.msg))
 		})
 	}
 }

@@ -70,6 +70,10 @@ func TestAPI招待作成と使用(t *testing.T) {
 	if err != nil || ttl <= 0 || ttl > 30*24*time.Hour {
 		t.Errorf("招待利用者セッションTTL = %v, want 0より大きく30日以下, err=%v", ttl, err)
 	}
+
+	emptyGuestResponse := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/use",
+		fmt.Sprintf(`{"invite_token":%q,"guest_id":" "}`, created.InviteToken), nil)
+	assertAPITestStatus(t, emptyGuestResponse, http.StatusBadRequest)
 }
 
 // TestAPIViewによる招待作成拒否 はViewerが招待を作成できず、Redisにも招待が保存されないことを確認する。

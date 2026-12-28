@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-redis/redis/v8"
@@ -103,31 +104,32 @@ func getBoard(boardId string) (*Board, error) {
 	return &board, nil
 }
 
-// resolveRole はボードとアクセストークンからロールを解決する
-// パブリックボード：常にeditor
-// プライベートボード：tokenからSessionを引いてroleを返す
-// tokenが空かつパブリックなら editor を返す
-func resolveRole(boardId, accessToken string, board *Board) (Role, bool) {
-	if board.Visibility == VisibilityPublic {
-		return RoleEditor, true
+// resolveSession はボードに紐づく有効なSessionを取得する。
+func resolveSession(boardId, accessToken string, board *Board) (*Session, bool) {
+	if board == nil || board.ID != boardId || accessToken == "" {
+		return nil, false
 	}
 
-	// プライベートボード
-	if accessToken == "" {
-		return "", false
-	}
-
-	// セッション検証
 	sessKey := fmt.Sprintf(sessionKey, accessToken)
 	sessData, err := rdb.Get(ctx, sessKey).Result()
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	var sess Session
 	if err := json.Unmarshal([]byte(sessData), &sess); err != nil {
-		return "", false
+		return nil, false
 	}
-	if sess.BoardID != boardId {
+	if sess.BoardID != boardId || strings.TrimSpace(sess.GuestID) == "" ||
+		(sess.Role != RoleEditor && sess.Role != RoleViewer) {
+		return nil, false
+	}
+	return &sess, true
+}
+
+// resolveRole はSessionの有効性を確認してロールを返す。
+func resolveRole(boardId, accessToken string, board *Board) (Role, bool) {
+	sess, ok := resolveSession(boardId, accessToken, board)
+	if !ok {
 		return "", false
 	}
 	return sess.Role, true
@@ -135,6 +137,9 @@ func resolveRole(boardId, accessToken string, board *Board) (Role, bool) {
 
 // createSession はセッショントークンを発行してRedisに保存する
 func createSession(boardId string, role Role, guestId string) (string, error) {
+	if strings.TrimSpace(guestId) == "" {
+		return "", fmt.Errorf("guest ID must not be empty")
+	}
 	token := generateToken(24)
 	sess := Session{
 		BoardID:   boardId,
@@ -166,6 +171,7 @@ func createSession(boardId string, role Role, guestId string) (string, error) {
 func deleteBoardData(boardId string) error {
 	sessionsKey := fmt.Sprintf(boardSessionsKey, boardId)
 	invitesKey := fmt.Sprintf(boardInvitesKey, boardId)
+	undoIndexKey := fmt.Sprintf(boardUndoIndexKey, boardId)
 
 	sessionTokens, err := rdb.SMembers(ctx, sessionsKey).Result()
 	if err != nil {
@@ -175,14 +181,21 @@ func deleteBoardData(boardId string) error {
 	if err != nil {
 		return fmt.Errorf("failed to get board invites: %w", err)
 	}
+	undoHistoryKeys, err := rdb.SMembers(ctx, undoIndexKey).Result()
+	if err != nil {
+		return fmt.Errorf("failed to get board undo histories: %w", err)
+	}
 
 	keys := []string{
 		fmt.Sprintf(boardMetaKey, boardId),
 		fmt.Sprintf(boardStateKey, boardId),
+		fmt.Sprintf(boardUndoGenerationKey, boardId),
+		undoIndexKey,
 		fmt.Sprintf(ownerTokenKey, boardId),
 		sessionsKey,
 		invitesKey,
 	}
+	keys = append(keys, undoHistoryKeys...)
 	for _, token := range sessionTokens {
 		keys = append(keys, fmt.Sprintf(sessionKey, token))
 	}

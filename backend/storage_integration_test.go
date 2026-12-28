@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -144,11 +143,14 @@ func TestOwnerTokenWithRedis(t *testing.T) {
 	}
 }
 
-// TestUpdateBoardStateHistoryOperations は履歴の追加順、undoによる対象削除、clearを確認する。
+// TestUpdateBoardStateHistoryOperations はGuestID単位のLIFO履歴とclear世代更新を確認する。
 func TestUpdateBoardStateHistoryOperations(t *testing.T) {
 	setupTestRedis(t)
 
-	const boardID = "storage-history"
+	const (
+		boardID = "storage-history"
+		guestID = "storage-history-guest"
+	)
 	seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPublic})
 	key := fmt.Sprintf(boardStateKey, boardID)
 	messages := []string{
@@ -158,28 +160,75 @@ func TestUpdateBoardStateHistoryOperations(t *testing.T) {
 		`{"type":"draw_step","id":"shape-b","step":1}`,
 	}
 	for _, message := range messages {
-		updateBoardState(boardID, []byte(message))
+		_, _ = updateBoardState(boardID, guestID, []byte(message))
 	}
 
 	got, err := rdb.LRange(ctx, key, 0, -1).Result()
 	if err != nil {
 		t.Fatalf("描画履歴の取得に失敗: %v", err)
 	}
-	if !reflect.DeepEqual(got, messages) {
-		t.Fatalf("追加後の履歴 = %q, want %q", got, messages)
+	if len(got) != len(messages) {
+		t.Fatalf("追加後の状態件数 = %d, want %d: %q", len(got), len(messages), got)
+	}
+	for i, message := range got {
+		var state struct {
+			ID        string `json:"id"`
+			UndoOwner string `json:"undoOwner"`
+		}
+		if err := json.Unmarshal([]byte(message), &state); err != nil {
+			t.Fatalf("追加後の状態JSON解析に失敗: %q: %v", message, err)
+		}
+		var original struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(messages[i]), &original); err != nil {
+			t.Fatalf("テストメッセージJSON解析に失敗: %v", err)
+		}
+		if state.ID != original.ID || state.UndoOwner != guestID {
+			t.Fatalf("保存状態 = %+v, want id=%q owner=%q", state, original.ID, guestID)
+		}
 	}
 
-	updateBoardState(boardID, []byte(`{"type":"undo","id":"shape-a"}`))
+	if updated, id := updateBoardState(boardID, guestID, []byte(`{"type":"undo","id":"client-forged-id"}`)); !updated || id != "shape-b" {
+		t.Fatalf("最初のUndo = (%t, %q), want (true, shape-b)", updated, id)
+	}
 	got, err = rdb.LRange(ctx, key, 0, -1).Result()
 	if err != nil {
 		t.Fatalf("undo後の履歴の取得に失敗: %v", err)
 	}
-	want := []string{messages[1], messages[3]}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("undo後の履歴 = %q, want %q", got, want)
+	if len(got) != 3 {
+		t.Fatalf("最初のUndo後の状態件数 = %d, want 3", len(got))
+	}
+	for _, message := range got {
+		var state struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(message), &state); err != nil {
+			t.Fatalf("Undo後の状態JSON解析に失敗: %v", err)
+		}
+		if state.ID == "shape-b" {
+			t.Fatalf("最新描画がUndo後も残っている: %q", message)
+		}
+	}
+	if updated, id := updateBoardState(boardID, guestID, []byte(`{"type":"undo"}`)); !updated || id != "text-a" {
+		t.Fatalf("2回目のUndo = (%t, %q), want (true, text-a)", updated, id)
+	}
+	if updated, id := updateBoardState(boardID, guestID, []byte(`{"type":"undo"}`)); !updated || id != "shape-a" {
+		t.Fatalf("3回目のUndo = (%t, %q), want (true, shape-a)", updated, id)
+	}
+	if updated, id := updateBoardState(boardID, guestID, []byte(`{"type":"undo"}`)); updated || id != "" {
+		t.Fatalf("空履歴のUndo = (%t, %q), want (false, empty)", updated, id)
 	}
 
-	updateBoardState(boardID, []byte(`{"type":"clear"}`))
+	if updated, _ := updateBoardState(boardID, guestID, []byte(`{"type":"text","id":"before-clear"}`)); !updated {
+		t.Fatal("clear前のテキスト追加に失敗")
+	}
+	if updated, _ := updateBoardState(boardID, "other-guest", []byte(`{"type":"text","id":"other-before-clear"}`)); !updated {
+		t.Fatal("別GuestIDのclear前テキスト追加に失敗")
+	}
+	if updated, _ := updateBoardState(boardID, guestID, []byte(`{"type":"clear"}`)); !updated {
+		t.Fatal("clearに失敗")
+	}
 	length, err := rdb.Exists(ctx, key).Result()
 	if err != nil {
 		t.Fatalf("clear後のキー確認に失敗: %v", err)
@@ -187,61 +236,171 @@ func TestUpdateBoardStateHistoryOperations(t *testing.T) {
 	if length != 0 {
 		t.Fatalf("clear後に履歴キーが残っている: exists=%d", length)
 	}
+	generation, err := rdb.Get(ctx, fmt.Sprintf(boardUndoGenerationKey, boardID)).Int64()
+	if err != nil || generation != 1 {
+		t.Fatalf("clear後のUndo世代 = %d, want 1, err=%v", generation, err)
+	}
+	if updated, id := updateBoardState(boardID, guestID, []byte(`{"type":"undo"}`)); updated || id != "" {
+		t.Fatalf("clear後の古いUndo = (%t, %q), want (false, empty)", updated, id)
+	}
+	if updated, id := updateBoardState(boardID, "other-guest", []byte(`{"type":"undo"}`)); updated || id != "" {
+		t.Fatalf("clear後の別GuestIDの古いUndo = (%t, %q), want (false, empty)", updated, id)
+	}
+	newGenerationHistory := fmt.Sprintf(boardUndoHistoryKey, boardID, "1", guestID)
+	if exists, err := rdb.Exists(ctx, newGenerationHistory).Result(); err != nil || exists != 0 {
+		t.Fatalf("clear後に新世代Undo履歴が作成された: exists=%d err=%v", exists, err)
+	}
 }
 
-// TestUndoConcurrentWithDrawPreservesUnrelatedMessages はundoと描画追加の競合後も対象外の履歴が残ることを200回確認する。
-func TestUndoConcurrentWithDrawPreservesUnrelatedMessages(t *testing.T) {
+// TestCreateSessionRejectsEmptyGuestID は所有者を特定できないSessionの発行を拒否する。
+func TestCreateSessionRejectsEmptyGuestID(t *testing.T) {
+	setupTestRedis(t)
+	for _, guestID := range []string{"", " \t"} {
+		if token, err := createSession("storage-empty-guest", RoleEditor, guestID); err == nil || token != "" {
+			t.Fatalf("GuestID %qでSessionが発行された: token=%q err=%v", guestID, token, err)
+		}
+	}
+}
+
+// TestUndoHistoryLimitAndOwnerIsolation は履歴上限と衝突IDの所有者分離を確認する。
+func TestUndoHistoryLimitAndOwnerIsolation(t *testing.T) {
 	setupTestRedis(t)
 
-	const boardID = "storage-undo-concurrent"
+	const (
+		boardID = "storage-undo-limit"
+		guestA  = "guest-a"
+		guestB  = "guest-b"
+	)
 	seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPublic})
-	for iteration := 0; iteration < 200; iteration++ {
-		if err := rdb.Del(ctx, fmt.Sprintf(boardStateKey, boardID)).Err(); err != nil {
-			t.Fatalf("反復 %d の履歴初期化に失敗: %v", iteration, err)
-		}
-		updateBoardState(boardID, []byte(`{"type":"draw_step","id":"undo-target"}`))
 
-		var wg sync.WaitGroup
-		for draw := 0; draw < 8; draw++ {
-			wg.Add(1)
-			go func(id string) {
-				defer wg.Done()
-				updateBoardState(boardID, []byte(fmt.Sprintf(`{"type":"draw_step","id":%q}`, id)))
-			}(fmt.Sprintf("keep-%d-%d", iteration, draw))
+	for i := 0; i < 55; i++ {
+		id := fmt.Sprintf("text-%d", i)
+		if updated, _ := updateBoardState(boardID, guestA, []byte(fmt.Sprintf(`{"type":"text","id":%q}`, id))); !updated {
+			t.Fatalf("テキスト%dの追加に失敗", i)
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			updateBoardState(boardID, []byte(`{"type":"undo","id":"undo-target"}`))
-		}()
+	}
+	historyKey := fmt.Sprintf(boardUndoHistoryKey, boardID, "0", guestA)
+	history, err := rdb.LRange(ctx, historyKey, 0, -1).Result()
+	if err != nil {
+		t.Fatalf("Undo履歴の取得に失敗: %v", err)
+	}
+	if len(history) != 50 || history[0] != "text-5" || history[49] != "text-54" {
+		t.Fatalf("50件にtrimされた履歴 = %d件, 先頭=%q 末尾=%q", len(history), history[0], history[len(history)-1])
+	}
+	for i := 0; i < 50; i++ {
+		updated, id := updateBoardState(boardID, guestA, []byte(`{"type":"undo"}`))
+		want := fmt.Sprintf("text-%d", 54-i)
+		if !updated || id != want {
+			t.Fatalf("Undo%d = (%t, %q), want (true, %q)", i, updated, id, want)
+		}
+	}
+	states, err := rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
+	if err != nil {
+		t.Fatalf("状態取得に失敗: %v", err)
+	}
+	if len(states) != 5 {
+		t.Fatalf("上限超過後にUndoできない古い状態件数 = %d, want 5", len(states))
+	}
+
+	if updated, _ := updateBoardState(boardID, guestA, []byte(`{"type":"draw_step","id":"collision","x0":0,"y0":0,"x1":1,"y1":1}`)); !updated {
+		t.Fatal("Guest Aの描画追加に失敗")
+	}
+	if updated, _ := updateBoardState(boardID, guestB, []byte(`{"type":"draw_step","id":"collision","x0":2,"y0":2,"x1":3,"y1":3}`)); !updated {
+		t.Fatal("Guest Bの描画追加に失敗")
+	}
+	if updated, id := updateBoardState(boardID, guestA, []byte(`{"type":"undo","id":"collision"}`)); !updated || id != "collision" {
+		t.Fatalf("衝突IDのGuest A Undo = (%t, %q)", updated, id)
+	}
+	states, err = rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
+	if err != nil {
+		t.Fatalf("衝突後の状態取得に失敗: %v", err)
+	}
+	if len(states) != 6 {
+		t.Fatalf("Guest AのUndoでGuest Bの衝突IDも削除された: 残数=%d, want 6", len(states))
+	}
+	for _, message := range states {
+		var state struct {
+			ID        string `json:"id"`
+			UndoOwner string `json:"undoOwner"`
+		}
+		if err := json.Unmarshal([]byte(message), &state); err != nil {
+			t.Fatalf("状態JSON解析に失敗: %v", err)
+		}
+		if state.ID == "collision" && state.UndoOwner != guestB {
+			t.Fatalf("衝突後に残った操作の所有者 = %q, want %q", state.UndoOwner, guestB)
+		}
+	}
+	if updated, id := updateBoardState(boardID, guestB, []byte(`{"type":"undo"}`)); !updated || id != "collision" {
+		t.Fatalf("Guest BのUndo = (%t, %q)", updated, id)
+	}
+}
+
+// TestUndoConcurrentUpdatesAreAtomic は同時描画とUndoでGuestID別履歴が混ざらないことを確認する。
+func TestUndoConcurrentUpdatesAreAtomic(t *testing.T) {
+	setupTestRedis(t)
+
+	const (
+		boardID = "storage-undo-concurrent"
+		count   = 8
+	)
+	seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPublic})
+	for iteration := 0; iteration < 50; iteration++ {
+		_, _ = updateBoardState(boardID, "clearer", []byte(`{"type":"clear"}`))
+		var wg sync.WaitGroup
+		for _, guestID := range []string{"guest-a", "guest-b"} {
+			for i := 0; i < count; i++ {
+				wg.Add(1)
+				go func(guest string, index int) {
+					defer wg.Done()
+					message := []byte(fmt.Sprintf(`{"type":"text","id":"text-%d"}`, index))
+					if updated, _ := updateBoardState(boardID, guest, message); !updated {
+						t.Errorf("Guest %s の同時描画が失敗", guest)
+					}
+				}(guestID, i)
+			}
+		}
 		wg.Wait()
 
-		got, err := rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
+		for _, guestID := range []string{"guest-a", "guest-b"} {
+			for i := 0; i < count; i++ {
+				wg.Add(1)
+				go func(guest string) {
+					defer wg.Done()
+					if updated, _ := updateBoardState(boardID, guest, []byte(`{"type":"undo","id":"forged"}`)); !updated {
+						t.Errorf("Guest %s の同時Undoが失敗", guest)
+					}
+				}(guestID)
+			}
+		}
+		wg.Wait()
+
+		states, err := rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
 		if err != nil {
-			t.Fatalf("反復 %d の履歴取得に失敗: %v", iteration, err)
+			t.Fatalf("反復%dの状態取得に失敗: %v", iteration, err)
 		}
-		if len(got) != 8 {
-			t.Fatalf("反復 %d のundo後履歴件数 = %d, want 8: %q", iteration, len(got), got)
+		if len(states) != 0 {
+			t.Fatalf("反復%dで同時Undo後に状態が残った: %q", iteration, states)
 		}
-		seen := make(map[string]bool, len(got))
-		for _, message := range got {
-			var item struct {
-				ID string `json:"id"`
-			}
-			if err := json.Unmarshal([]byte(message), &item); err != nil {
-				t.Fatalf("反復 %d の履歴JSONが不正: %q: %v", iteration, message, err)
-			}
-			seen[item.ID] = true
-		}
-		for draw := 0; draw < 8; draw++ {
-			id := fmt.Sprintf("keep-%d-%d", iteration, draw)
-			if !seen[id] {
-				t.Fatalf("反復 %d でundo対象外の描画 %q が失われた: %q", iteration, id, got)
-			}
-		}
-		if seen["undo-target"] {
-			t.Fatalf("反復 %d でundo対象が残った: %q", iteration, got)
-		}
+	}
+
+	_, _ = updateBoardState(boardID, "guest-a", []byte(`{"type":"text","id":"clear-race"}`))
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = updateBoardState(boardID, "guest-a", []byte(`{"type":"undo"}`))
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = updateBoardState(boardID, "guest-b", []byte(`{"type":"clear"}`))
+	}()
+	wg.Wait()
+	states, err := rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
+	if err != nil {
+		t.Fatalf("clearとUndo競合後の状態取得に失敗: %v", err)
+	}
+	if len(states) != 0 {
+		t.Fatalf("clearとUndo競合後に状態が残った: %q", states)
 	}
 }
 
@@ -266,6 +425,9 @@ func TestDeleteBoardRemovesAssociatedRedisData(t *testing.T) {
 	}
 	if err := rdb.RPush(ctx, fmt.Sprintf(boardStateKey, boardID), `{"type":"draw_step","id":"shape"}`).Err(); err != nil {
 		t.Fatalf("描画状態の保存に失敗: %v", err)
+	}
+	if updated, _ := updateBoardState(boardID, "undo-guest", []byte(`{"type":"text","id":"undo-text"}`)); !updated {
+		t.Fatal("Undo履歴のテストデータ作成に失敗")
 	}
 	if err := saveOwnerToken(boardID, "owner-token"); err != nil {
 		t.Fatalf("作成者トークンの保存に失敗: %v", err)
@@ -336,6 +498,10 @@ func TestDeleteBoardRemovesAssociatedRedisData(t *testing.T) {
 	if err != nil || inviteIndexTTL != -1 {
 		t.Fatalf("招待一覧に期限が設定されている: ttl=%v, err=%v", inviteIndexTTL, err)
 	}
+	undoHistoryKey := fmt.Sprintf(boardUndoHistoryKey, boardID, "0", "undo-guest")
+	if updated, _ := updateBoardState(boardID, "clear-guest", []byte(`{"type":"clear"}`)); !updated {
+		t.Fatal("Undo履歴世代更新のテストデータ作成に失敗")
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/boards/delete",
 		strings.NewReader(`{"boardId":"storage-delete-related","owner_token":"owner-token"}`))
@@ -348,6 +514,9 @@ func TestDeleteBoardRemovesAssociatedRedisData(t *testing.T) {
 	for _, key := range []string{
 		fmt.Sprintf(boardMetaKey, boardID),
 		fmt.Sprintf(boardStateKey, boardID),
+		fmt.Sprintf(boardUndoGenerationKey, boardID),
+		fmt.Sprintf(boardUndoIndexKey, boardID),
+		undoHistoryKey,
 		fmt.Sprintf(ownerTokenKey, boardID),
 		sessionsKey,
 		invitesKey,

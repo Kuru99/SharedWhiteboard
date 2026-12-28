@@ -8,6 +8,7 @@ interface Point {
 interface LineElement {
   id: string;
   type: 'line';
+  undoOwner: string;
   points: Point[];
   color: string;
   width: number;
@@ -16,6 +17,7 @@ interface LineElement {
 interface TextElement {
   id: string;
   type: 'text';
+  undoOwner: string;
   x: number;
   y: number;
   text: string;
@@ -31,17 +33,19 @@ const colors = ['#000000', '#eb4d4b', '#6ab04c', '#22a6b3', '#be2edd', '#f0932b'
 
 interface WhiteboardProps {
   boardId: string;
+  guestId: string;
   accessToken?: string;
   onRoleUpdate?: (role: 'editor' | 'viewer') => void;
 }
 
-const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRoleUpdate }) => {
+const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken = '', onRoleUpdate }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const socketRef = useRef<WebSocket | null>(null);
 
   // このクライアントを一意に識別するID（エコーバック防止用）
   const clientIdRef = useRef<string>(`${Date.now()}-${Math.random().toString(36).substr(2, 9)}`);
   const connectionIdRef = useRef<string>(`${Date.now()}-${Math.random().toString(36).substr(2, 9)}`);
+  const undoOwnerRef = useRef(guestId);
 
   // ホワイトボードの状態
   const [elements, setElements] = useState<BoardElement[]>([]);
@@ -283,19 +287,26 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
         // ロールメッセージを処理
         if (data.type === 'role') {
           const r = data.role as 'editor' | 'viewer';
+          if (typeof data.guestId === 'string' && data.guestId) {
+            undoOwnerRef.current = data.guestId;
+          }
           setRole(r);
           if (onRoleUpdate) onRoleUpdate(r);
           return;
         }
         // 同じ接続からの即時エコーだけ無視し、再接続時の履歴は受け取る
-        if (data.clientId === clientIdRef.current && data.connectionId === connectionIdRef.current) return;
+        if (
+          data.clientId === clientIdRef.current &&
+          data.connectionId === connectionIdRef.current &&
+          data.type !== 'undo'
+        ) return;
 
         if (data.type === 'draw_step') {
           handleIncomingDrawStep(data);
         } else if (data.type === 'text') {
           handleIncomingText(data);
         } else if (data.type === 'undo') {
-          handleIncomingUndo(data.id);
+          handleIncomingUndo(data.id, data.undoOwner);
         } else if (data.type === 'clear') {
           setElements([]);
         }
@@ -415,9 +426,9 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
   // 3. WS受信ハンドラー
   // 座標はワールド座標（絶対値）で受信 → そのまま使用
   const handleIncomingDrawStep = (data: any) => {
-    const { id, x0, y0, x1, y1, color: strokeColor, width: strokeWidth } = data;
+    const { id, undoOwner, x0, y0, x1, y1, color: strokeColor, width: strokeWidth } = data;
     setElements((prev) => {
-      const index = prev.findIndex((el) => el.id === id);
+      const index = prev.findIndex((el) => el.id === id && el.undoOwner === undoOwner);
       if (index !== -1) {
         const line = prev[index] as LineElement;
         const lastPoint = line.points[line.points.length - 1];
@@ -438,6 +449,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
           {
             id,
             type: 'line',
+            undoOwner,
             points: [
               { x: x0, y: y0 },
               { x: x1, y: y1 },
@@ -451,18 +463,18 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
   };
 
   const handleIncomingText = (data: any) => {
-    const { id, x, y, text, color: textColor, fontSize } = data;
+    const { id, undoOwner, x, y, text, color: textColor, fontSize } = data;
     setElements((prev) => {
-      if (prev.some((el) => el.id === id)) return prev;
+      if (prev.some((el) => el.id === id && el.undoOwner === undoOwner)) return prev;
       return [
         ...prev,
-        { id, type: 'text', x, y, text, color: textColor, fontSize },
+        { id, type: 'text', undoOwner, x, y, text, color: textColor, fontSize },
       ];
     });
   };
 
-  const handleIncomingUndo = (id: string) => {
-    setElements((prev) => prev.filter((el) => el.id !== id));
+  const handleIncomingUndo = (id: string, undoOwner: string) => {
+    setElements((prev) => prev.filter((el) => el.id !== id || el.undoOwner !== undoOwner));
   };
 
   // 4. マウス・タッチ操作ハンドラー
@@ -513,6 +525,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
       currentStrokeRef.current = {
         id,
         type: 'line',
+        undoOwner: undoOwnerRef.current,
         points: [worldPos],
         color: strokeColor,
         width: strokeWidth,
@@ -584,6 +597,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
       currentStrokeRef.current = {
         id: lineId,
         type: 'line',
+        undoOwner: undoOwnerRef.current,
         points: newPoints,
         color: strokeColor,
         width: strokeWidth,
@@ -686,6 +700,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
       const newText: TextElement = {
         id: textId,
         type: 'text',
+        undoOwner: undoOwnerRef.current,
         x: textInput.worldX,
         y: textInput.worldY,
         text: textValue,
@@ -718,20 +733,12 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, accessToken = '', onRo
 
   // 7. アクションツールバー処理
   const handleUndo = () => {
-    // elementsRef.current で常に最新の状態を参照（staleクロージャを回避）
-    const currentElements = elementsRef.current;
-    if (currentElements.length === 0) return;
-    const lastElement = currentElements[currentElements.length - 1];
-
-    setElements((prev) => prev.slice(0, -1));
-
     if (socketRef.current?.readyState === WebSocket.OPEN) {
       socketRef.current.send(
         JSON.stringify({
           type: 'undo',
           clientId: clientIdRef.current,
           connectionId: connectionIdRef.current,
-          id: lastElement.id,
         })
       );
     }

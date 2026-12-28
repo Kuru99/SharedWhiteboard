@@ -64,12 +64,13 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 権限チェック
-	role, ok := resolveRole(boardId, accessToken, board)
+	// 公開・非公開を問わず、サーバー側で検証したSessionを使う。
+	session, ok := resolveSession(boardId, accessToken, board)
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	role := session.Role
 
 	// HTTP接続をWebSocketにアップグレード
 	ws, err := upgrader.Upgrade(w, r, nil)
@@ -88,8 +89,9 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 
 	// 最初にrole情報を送信
 	roleMsg, _ := json.Marshal(map[string]string{
-		"type": "role",
-		"role": string(role),
+		"type":    "role",
+		"role":    string(role),
+		"guestId": session.GuestID,
 	})
 
 	if err := client.writeMessage(websocket.TextMessage, roleMsg); err != nil {
@@ -148,15 +150,21 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// 状態更新に成功した場合だけ配信する
-		if !updateBoardState(boardId, msg) {
+		messageType := getMessageType(msg)
+
+		// 状態更新に成功した場合だけ配信する。Undo対象IDはRedis履歴から取得する。
+		updated, undoID := updateBoardState(boardId, session.GuestID, []byte(msgWithBoard))
+		if !updated {
 			continue
 		}
 
-		// Redis Pub/Subで配信
-		err = rdb.Publish(ctx, channelName, msgWithBoard).Err()
-		if err != nil {
-			log.Printf("Redis publish error: %v", err)
+		if messageType == "undo" && undoID == "" {
+			continue
+		}
+		if messageType != "draw_step" && messageType != "text" && messageType != "clear" && messageType != "undo" {
+			if err := rdb.Publish(ctx, channelName, msgWithBoard).Err(); err != nil {
+				log.Printf("Redis publish error: %v", err)
+			}
 		}
 	}
 }
@@ -246,55 +254,95 @@ end
 
 local messageType = ARGV[1]
 if messageType == 'draw_step' or messageType == 'text' then
-	redis.call('RPUSH', KEYS[2], ARGV[2])
-elseif messageType == 'clear' then
-	redis.call('DEL', KEYS[2])
-elseif messageType == 'undo' then
-	local id = ARGV[3]
-	local messages = redis.call('LRANGE', KEYS[2], 0, -1)
-	for _, message in ipairs(messages) do
-		local ok, data = pcall(cjson.decode, message)
-		if ok and type(data) == 'table' and type(data.id) == 'string' and data.id == id then
-			redis.call('LREM', KEYS[2], 0, message)
-		end
+	local message = cjson.decode(ARGV[2])
+	local owner = ARGV[3]
+	local id = message.id
+	if type(id) ~= 'string' or id == '' then
+		return 0
 	end
+	message.undoOwner = owner
+	redis.call('RPUSH', KEYS[2], cjson.encode(message))
+
+	local generation = redis.call('GET', KEYS[3]) or '0'
+	local undoKey = ARGV[6] .. ARGV[4] .. ':' .. generation .. ':' .. owner
+	if not redis.call('LPOS', undoKey, id) then
+		redis.call('RPUSH', undoKey, id)
+		redis.call('LTRIM', undoKey, -50, -1)
+		redis.call('SADD', KEYS[4], undoKey)
+	end
+	redis.call('PUBLISH', ARGV[5], cjson.encode(message))
+elseif messageType == 'clear' then
+	local message = cjson.decode(ARGV[2])
+	redis.call('DEL', KEYS[2])
+	redis.call('INCR', KEYS[3])
+	redis.call('PUBLISH', ARGV[5], cjson.encode(message))
 end
 
 return 1
 `
 
-// updateBoardState はボードの存在を確認し、メッセージ種別に応じて状態ストアを更新する。
-func updateBoardState(boardId string, msg []byte) bool {
+const undoBoardStateScript = `
+if redis.call('EXISTS', KEYS[1]) == 0 then
+	return {0, ''}
+end
+
+local generation = redis.call('GET', KEYS[3]) or '0'
+local guestID = ARGV[1]
+local undoKey = ARGV[5] .. ARGV[2] .. ':' .. generation .. ':' .. guestID
+local id = redis.call('RPOP', undoKey)
+if not id then
+	return {0, ''}
+end
+
+local messages = redis.call('LRANGE', KEYS[2], 0, -1)
+local removed = 0
+for _, message in ipairs(messages) do
+	local ok, data = pcall(cjson.decode, message)
+	if ok and type(data) == 'table' and data.id == id and data.undoOwner == guestID then
+		removed = removed + redis.call('LREM', KEYS[2], 0, message)
+	end
+end
+
+if removed == 0 then
+	return {0, id}
+end
+local result = cjson.decode(ARGV[3])
+result.id = id
+result.undoOwner = guestID
+redis.call('PUBLISH', ARGV[4], cjson.encode(result))
+return {1, id}
+`
+
+// updateBoardState は状態とGuestID単位のUndo履歴をRedisで更新する。
+func updateBoardState(boardId, guestID string, msg []byte) (bool, string) {
 	var data map[string]interface{}
 	if err := json.Unmarshal(msg, &data); err != nil {
-		return false
+		return false, ""
 	}
 	if data == nil {
-		return false
+		return false, ""
 	}
 
 	msgType, _ := data["type"].(string)
 	switch msgType {
 	case "draw_step", "text":
-		return updateBoardStateInRedis(boardId, msgType, msg, "")
+		return updateBoardStateInRedis(boardId, msgType, msg, guestID), ""
 	case "undo":
-		id, _ := data["id"].(string)
-		if id == "" {
-			return false
-		}
-		return removeFromBoardState(boardId, id)
+		return undoBoardStateInRedis(boardId, guestID, msg)
 	case "clear":
-		return updateBoardStateInRedis(boardId, msgType, msg, "")
+		return updateBoardStateInRedis(boardId, msgType, msg, guestID), ""
 	default:
-		return true
+		return true, ""
 	}
 }
 
-func updateBoardStateInRedis(boardId, msgType string, msg []byte, id string) bool {
+func updateBoardStateInRedis(boardId, msgType string, msg []byte, guestID string) bool {
 	result, err := rdb.Eval(ctx, updateBoardStateScript, []string{
 		fmt.Sprintf(boardMetaKey, boardId),
 		fmt.Sprintf(boardStateKey, boardId),
-	}, msgType, string(msg), id).Int64()
+		fmt.Sprintf(boardUndoGenerationKey, boardId),
+		fmt.Sprintf(boardUndoIndexKey, boardId),
+	}, msgType, string(msg), guestID, boardId, channelName, boardUndoHistoryPrefix).Int64()
 	if err != nil {
 		log.Printf("Redis state update error for board %s: %v", boardId, err)
 		return false
@@ -305,8 +353,38 @@ func updateBoardStateInRedis(boardId, msgType string, msg []byte, id string) boo
 	return result == 1
 }
 
-func removeFromBoardState(boardId, id string) bool {
-	return updateBoardStateInRedis(boardId, "undo", nil, id)
+func undoBoardStateInRedis(boardId, guestID string, msg []byte) (bool, string) {
+	result, err := rdb.Eval(ctx, undoBoardStateScript, []string{
+		fmt.Sprintf(boardMetaKey, boardId),
+		fmt.Sprintf(boardStateKey, boardId),
+		fmt.Sprintf(boardUndoGenerationKey, boardId),
+	}, guestID, boardId, string(msg), channelName, boardUndoHistoryPrefix).Result()
+	if err != nil {
+		log.Printf("Redis undo update error for board %s: %v", boardId, err)
+		return false, ""
+	}
+	values, ok := result.([]interface{})
+	if !ok || len(values) != 2 {
+		log.Printf("Unexpected Redis undo result for board %s: %#v", boardId, result)
+		return false, ""
+	}
+	updated, ok := values[0].(int64)
+	if !ok {
+		log.Printf("Unexpected Redis undo status for board %s: %#v", boardId, values[0])
+		return false, ""
+	}
+	id, _ := values[1].(string)
+	return updated == 1, id
+}
+
+func getMessageType(msg []byte) string {
+	var data struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(msg, &data); err != nil {
+		return ""
+	}
+	return data.Type
 }
 
 func boardExists(boardId string) (bool, error) {
