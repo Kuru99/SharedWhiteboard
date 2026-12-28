@@ -19,12 +19,12 @@ jobs:
     name: Run Go Tests
     runs-on: ubuntu-latest
     env:
-      REDIS_TEST_ADDR: localhost:6379
+      REDIS_TEST_ADDR: localhost:6380
     services:
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6380:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -46,4 +46,4 @@ jobs:
       # Goのテストを実行
       - name: Run tests
         working-directory: backend
-        run: go test ./...
+        run: go test -tags="api integration" -race -count=1 -cover ./...

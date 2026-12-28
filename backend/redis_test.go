@@ -1,7 +1,9 @@
+//go:build api || integration
+
 package main
 
 import (
-	"net"
+	"errors"
 	"os"
 	"testing"
 
@@ -17,17 +19,11 @@ func setupTestRedis(t *testing.T) {
 		addr = "localhost:6380"
 	}
 
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		t.Fatalf("REDIS_TEST_ADDR %q が不正です: %v", addr, err)
-	}
-	switch host {
-	case "localhost", "127.0.0.1", "::1":
-	default:
-		t.Fatalf("テストRedisの接続先ホスト %q は許可されていません（localhost、127.0.0.1、::1 のみ許可）", host)
+	if addr != "localhost:6380" {
+		t.Fatalf("テストRedisの接続先 %q は許可されていません（localhost:6380 のみ許可）", addr)
 	}
 
-	testRDB := redis.NewClient(&redis.Options{Addr: addr})
+	testRDB := redis.NewClient(&redis.Options{Addr: addr, DB: 15})
 	if err := testRDB.Ping(ctx).Err(); err != nil {
 		_ = testRDB.Close()
 		t.Fatalf("テストRedis %s に接続できません: %v\n起動方法: docker compose up -d redis-test", addr, err)
@@ -41,7 +37,7 @@ func setupTestRedis(t *testing.T) {
 	rdb = testRDB
 	t.Cleanup(func() {
 		rdb = previousRDB
-		if err := testRDB.Close(); err != nil {
+		if err := testRDB.Close(); err != nil && !errors.Is(err, redis.ErrClosed) {
 			t.Errorf("テストRedis接続の終了に失敗: %v", err)
 		}
 	})
