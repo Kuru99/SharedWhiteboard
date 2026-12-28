@@ -14,6 +14,7 @@ import (
 	"time"
 )
 
+// TestGetBoard はRedisに保存したボードを正しく取得できることを確認する。
 func TestGetBoard(t *testing.T) {
 	setupTestRedis(t)
 
@@ -51,6 +52,7 @@ func TestGetBoard(t *testing.T) {
 	}
 }
 
+// TestCreateSession は発行したセッションの内容がRedisに保存されることを確認する。
 func TestCreateSession(t *testing.T) {
 	setupTestRedis(t)
 
@@ -76,6 +78,7 @@ func TestCreateSession(t *testing.T) {
 	}
 }
 
+// TestResolveRoleWithRedis は有効・別ボード・未登録のセッションで権限を正しく解決することを確認する。
 func TestResolveRoleWithRedis(t *testing.T) {
 	setupTestRedis(t)
 
@@ -111,6 +114,7 @@ func TestResolveRoleWithRedis(t *testing.T) {
 	}
 }
 
+// TestOwnerTokenWithRedis は所有者トークンの保存内容を照合し、誤ったトークンを拒否することを確認する。
 func TestOwnerTokenWithRedis(t *testing.T) {
 	setupTestRedis(t)
 
@@ -140,6 +144,7 @@ func TestOwnerTokenWithRedis(t *testing.T) {
 	}
 }
 
+// TestUpdateBoardStateHistoryOperations は履歴の追加順、undoによる対象削除、clearを確認する。
 func TestUpdateBoardStateHistoryOperations(t *testing.T) {
 	setupTestRedis(t)
 
@@ -183,6 +188,7 @@ func TestUpdateBoardStateHistoryOperations(t *testing.T) {
 	}
 }
 
+// TestUndoConcurrentWithDrawPreservesUnrelatedMessages はundoと描画追加の競合後も対象外の履歴が残ることを200回確認する。
 func TestUndoConcurrentWithDrawPreservesUnrelatedMessages(t *testing.T) {
 	setupTestRedis(t)
 
@@ -237,14 +243,11 @@ func TestUndoConcurrentWithDrawPreservesUnrelatedMessages(t *testing.T) {
 	}
 }
 
+// TestDeleteBoardRemovesAssociatedRedisData はボード削除後に関連キーと一覧登録が残らないことを確認する。
 func TestDeleteBoardRemovesAssociatedRedisData(t *testing.T) {
 	setupTestRedis(t)
 
-	const (
-		boardID = "storage-delete-related"
-		token   = "storage-session-token"
-		invite  = "storage-invite-token"
-	)
+	const boardID = "storage-delete-related"
 	board := Board{ID: boardID, Title: "削除対象", Visibility: VisibilityPublic, OwnerID: "owner"}
 	boardData, err := json.Marshal(board)
 	if err != nil {
@@ -265,19 +268,71 @@ func TestDeleteBoardRemovesAssociatedRedisData(t *testing.T) {
 	if err := saveOwnerToken(boardID, "owner-token"); err != nil {
 		t.Fatalf("作成者トークンの保存に失敗: %v", err)
 	}
-	sessionData, err := json.Marshal(Session{BoardID: boardID, Role: RoleEditor, GuestID: "guest"})
+	sessionTokens := make([]string, 0, 2)
+	firstSessionToken, err := createSession(boardID, RoleEditor, "guest-1")
 	if err != nil {
-		t.Fatalf("セッションJSONの作成に失敗: %v", err)
+		t.Fatalf("1つ目のセッション作成に失敗: %v", err)
 	}
-	if err := rdb.Set(ctx, fmt.Sprintf(sessionKey, token), sessionData, time.Hour).Err(); err != nil {
-		t.Fatalf("セッションの保存に失敗: %v", err)
+	sessionTokens = append(sessionTokens, firstSessionToken)
+	sessionsKey := fmt.Sprintf(boardSessionsKey, boardID)
+	if err := rdb.PExpire(ctx, sessionsKey, time.Second).Err(); err != nil {
+		t.Fatalf("更新確認用のセッション一覧有効期限設定に失敗: %v", err)
 	}
-	inviteData, err := json.Marshal(InviteToken{BoardID: boardID, Role: RoleViewer})
+	secondSessionToken, err := createSession(boardID, RoleEditor, "guest-2")
 	if err != nil {
-		t.Fatalf("招待JSONの作成に失敗: %v", err)
+		t.Fatalf("2つ目のセッション作成に失敗: %v", err)
 	}
-	if err := rdb.Set(ctx, fmt.Sprintf(inviteTokenKey, invite), inviteData, 0).Err(); err != nil {
-		t.Fatalf("招待の保存に失敗: %v", err)
+	sessionTokens = append(sessionTokens, secondSessionToken)
+	indexTTLAfter, err := rdb.PTTL(ctx, sessionsKey).Result()
+	if err != nil {
+		t.Fatalf("更新後のセッション一覧有効期限取得に失敗: %v", err)
+	}
+	if indexTTLAfter < 29*24*time.Hour {
+		t.Fatalf("2つ目の追加でセッション一覧の有効期限が更新されない: after=%v", indexTTLAfter)
+	}
+	for _, token := range sessionTokens {
+		member, err := rdb.SIsMember(ctx, sessionsKey, token).Result()
+		if err != nil || !member {
+			t.Fatalf("セッション一覧にトークン %q がない: member=%t, err=%v", token, member, err)
+		}
+		if exists, err := rdb.Exists(ctx, fmt.Sprintf(sessionKey, token)).Result(); err != nil || exists != 1 {
+			t.Fatalf("セッションキー %q が存在しない: exists=%d, err=%v", token, exists, err)
+		}
+	}
+	sessionTTL, err := rdb.PTTL(ctx, fmt.Sprintf(sessionKey, secondSessionToken)).Result()
+	if err != nil {
+		t.Fatalf("セッション有効期限の取得に失敗: %v", err)
+	}
+	indexTTL, err := rdb.PTTL(ctx, sessionsKey).Result()
+	if err != nil {
+		t.Fatalf("セッション一覧有効期限の取得に失敗: %v", err)
+	}
+	if difference := indexTTL - sessionTTL; difference < -time.Second || difference > time.Second {
+		t.Fatalf("セッションと一覧の有効期限が異なる: session=%v, index=%v", sessionTTL, indexTTL)
+	}
+
+	inviteRequest := httptest.NewRequest(http.MethodPost, "/api/boards/invite/create",
+		strings.NewReader(fmt.Sprintf(`{"board_id":%q,"role":"viewer","access_token":%q}`, boardID, firstSessionToken)))
+	inviteRecorder := httptest.NewRecorder()
+	handleCreateInvite(inviteRecorder, inviteRequest)
+	if inviteRecorder.Code != http.StatusOK {
+		t.Fatalf("招待作成ステータス = %d, want %d: %s", inviteRecorder.Code, http.StatusOK, inviteRecorder.Body.String())
+	}
+	var inviteResponse struct {
+		InviteToken string `json:"invite_token"`
+	}
+	if err := json.Unmarshal(inviteRecorder.Body.Bytes(), &inviteResponse); err != nil {
+		t.Fatalf("招待作成レスポンスの解析に失敗: %v", err)
+	}
+	invite := inviteResponse.InviteToken
+	invitesKey := fmt.Sprintf(boardInvitesKey, boardID)
+	inviteMember, err := rdb.SIsMember(ctx, invitesKey, invite).Result()
+	if err != nil || !inviteMember {
+		t.Fatalf("招待一覧にトークン %q がない: member=%t, err=%v", invite, inviteMember, err)
+	}
+	inviteIndexTTL, err := rdb.TTL(ctx, invitesKey).Result()
+	if err != nil || inviteIndexTTL != -1 {
+		t.Fatalf("招待一覧に期限が設定されている: ttl=%v, err=%v", inviteIndexTTL, err)
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/boards/delete",
@@ -292,7 +347,10 @@ func TestDeleteBoardRemovesAssociatedRedisData(t *testing.T) {
 		fmt.Sprintf(boardMetaKey, boardID),
 		fmt.Sprintf(boardStateKey, boardID),
 		fmt.Sprintf(ownerTokenKey, boardID),
-		fmt.Sprintf(sessionKey, token),
+		sessionsKey,
+		invitesKey,
+		fmt.Sprintf(sessionKey, firstSessionToken),
+		fmt.Sprintf(sessionKey, secondSessionToken),
 		fmt.Sprintf(inviteTokenKey, invite),
 	} {
 		exists, err := rdb.Exists(ctx, key).Result()

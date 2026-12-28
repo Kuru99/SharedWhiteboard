@@ -39,12 +39,12 @@ type Board struct {
 	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
-// BoardPublic はパスワードを除いた公開用メタデータ
+// BoardPublic は機密情報をJSON応答に含めない公開用メタデータ
 type BoardPublic struct {
 	ID         string     `json:"id"`
 	Title      string     `json:"title"`
 	Visibility Visibility `json:"visibility"`
-	OwnerID    string     `json:"owner_id"`
+	OwnerID    string     `json:"-"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 }
@@ -147,11 +147,49 @@ func createSession(boardId string, role Role, guestId string) (string, error) {
 		return "", err
 	}
 	key := fmt.Sprintf(sessionKey, token)
+	sessionsKey := fmt.Sprintf(boardSessionsKey, boardId)
 	// セッションは30日間有効
-	if err := rdb.Set(ctx, key, string(sessData), 30*24*time.Hour).Err(); err != nil {
+	const sessionTTL = 30 * 24 * time.Hour
+	_, err = rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		pipe.Set(ctx, key, string(sessData), sessionTTL)
+		pipe.SAdd(ctx, sessionsKey, token)
+		pipe.Expire(ctx, sessionsKey, sessionTTL)
+		return nil
+	})
+	if err != nil {
 		return "", err
 	}
 	return token, nil
+}
+
+// deleteBoardData はボード本体とボードに紐づくセッション・招待データを削除する。
+func deleteBoardData(boardId string) error {
+	sessionsKey := fmt.Sprintf(boardSessionsKey, boardId)
+	invitesKey := fmt.Sprintf(boardInvitesKey, boardId)
+
+	sessionTokens, err := rdb.SMembers(ctx, sessionsKey).Result()
+	if err != nil {
+		return fmt.Errorf("failed to get board sessions: %w", err)
+	}
+	inviteTokens, err := rdb.SMembers(ctx, invitesKey).Result()
+	if err != nil {
+		return fmt.Errorf("failed to get board invites: %w", err)
+	}
+
+	keys := []string{
+		fmt.Sprintf(boardMetaKey, boardId),
+		fmt.Sprintf(boardStateKey, boardId),
+		fmt.Sprintf(ownerTokenKey, boardId),
+		sessionsKey,
+		invitesKey,
+	}
+	for _, token := range sessionTokens {
+		keys = append(keys, fmt.Sprintf(sessionKey, token))
+	}
+	for _, token := range inviteTokens {
+		keys = append(keys, fmt.Sprintf(inviteTokenKey, token))
+	}
+	return rdb.Del(ctx, keys...).Err()
 }
 
 // hashOwnerToken は作成者トークンのハッシュを計算する

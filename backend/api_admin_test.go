@@ -9,6 +9,7 @@ import (
 	"testing"
 )
 
+// TestAPI管理者認証 は管理者トークンの一致・不一致と未設定時の応答を確認する。
 func TestAPI管理者認証(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -46,6 +47,7 @@ func TestAPI管理者認証(t *testing.T) {
 	}
 }
 
+// TestAPI管理者一覧 は認証済み管理者一覧に公開・非公開ボードの両方が含まれることを確認する。
 func TestAPI管理者一覧(t *testing.T) {
 	server := setupAPITest(t)
 	t.Setenv("ADMIN_DELETE_TOKEN", "admin-secret")
@@ -70,6 +72,7 @@ func TestAPI管理者一覧(t *testing.T) {
 	}
 }
 
+// TestAPI管理者削除 は認証済み削除で関連データが除かれ、認証失敗時はボードが保持されることを確認する。
 func TestAPI管理者削除(t *testing.T) {
 	t.Run("認証済み削除", func(t *testing.T) {
 		server := setupAPITest(t)
@@ -82,6 +85,17 @@ func TestAPI管理者削除(t *testing.T) {
 		if err := saveOwnerToken(board.ID, "owner-token"); err != nil {
 			t.Fatalf("テスト用作成者トークンの保存に失敗: %v", err)
 		}
+		accessToken, err := createSession(board.ID, RoleEditor, "admin-delete-guest")
+		if err != nil {
+			t.Fatalf("削除対象セッションの作成に失敗: %v", err)
+		}
+		inviteResponse := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/create",
+			fmt.Sprintf(`{"board_id":%q,"role":"viewer","access_token":%q}`, board.ID, accessToken), nil)
+		assertAPITestStatus(t, inviteResponse, http.StatusOK)
+		var inviteResult struct {
+			InviteToken string `json:"invite_token"`
+		}
+		decodeAPITestJSON(t, inviteResponse.body, &inviteResult)
 
 		response := requestAPITest(t, server, http.MethodPost, "/api/admin/boards/delete",
 			fmt.Sprintf(`{"boardId":%q}`, board.ID), map[string]string{"X-Admin-Token": "admin-secret"})
@@ -96,6 +110,10 @@ func TestAPI管理者削除(t *testing.T) {
 		for _, key := range []string{
 			fmt.Sprintf(boardStateKey, board.ID),
 			fmt.Sprintf(ownerTokenKey, board.ID),
+			fmt.Sprintf(sessionKey, accessToken),
+			fmt.Sprintf(inviteTokenKey, inviteResult.InviteToken),
+			fmt.Sprintf(boardSessionsKey, board.ID),
+			fmt.Sprintf(boardInvitesKey, board.ID),
 		} {
 			exists, err := rdb.Exists(ctx, key).Result()
 			if err != nil || exists != 0 {

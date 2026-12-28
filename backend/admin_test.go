@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// TestAuthorizeAdminRequest は管理者トークンの一致時だけ認証を許可することを確認する。
 func TestAuthorizeAdminRequest(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -41,6 +42,7 @@ func TestAuthorizeAdminRequest(t *testing.T) {
 	}
 }
 
+// TestAdminHandlersRejectMethodsAndUnauthorizedRequests は管理者ハンドラーが不正なHTTPメソッドと未認証要求を拒否することを確認する。
 func TestAdminHandlersRejectMethodsAndUnauthorizedRequests(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -68,6 +70,7 @@ func TestAdminHandlersRejectMethodsAndUnauthorizedRequests(t *testing.T) {
 	}
 }
 
+// TestAdminDeleteBoardRejectsInvalidOrMissingData は削除要求の不正なJSONとボードID不足を拒否することを確認する。
 func TestAdminDeleteBoardRejectsInvalidOrMissingData(t *testing.T) {
 	tests := []struct {
 		name string

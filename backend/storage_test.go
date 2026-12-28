@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// TestResolveRole は公開ボードをEditorとして扱い、非公開ボードの空トークンを拒否することを確認する。
 func TestResolveRole(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -40,6 +41,7 @@ func TestResolveRole(t *testing.T) {
 	}
 }
 
+// TestGenerateToken は要求バイト数に応じた長さと16進形式のトークンが生成されることを確認する。
 func TestGenerateToken(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -64,6 +66,7 @@ func TestGenerateToken(t *testing.T) {
 	}
 }
 
+// TestGeneratePassword は生成パスワードの長さと使用文字を確認する。
 func TestGeneratePassword(t *testing.T) {
 	const allowed = "abcdefghjkmnpqrstuvwxyz23456789"
 	allowedChars := regexp.MustCompile(`^[abcdefghjkmnpqrstuvwxyz23456789]{8}$`)
@@ -77,6 +80,7 @@ func TestGeneratePassword(t *testing.T) {
 	}
 }
 
+// TestHashOwnerToken は所有者トークンのSHA-256ハッシュが期待値と一致することを確認する。
 func TestHashOwnerToken(t *testing.T) {
 	const (
 		token = "hello"
@@ -87,6 +91,7 @@ func TestHashOwnerToken(t *testing.T) {
 	}
 }
 
+// TestVerifyOwnerTokenRejectsEmpty は空の所有者トークンが有効と判定されないことを確認する。
 func TestVerifyOwnerTokenRejectsEmpty(t *testing.T) {
 	if verifyOwnerToken("unit-test-board", "") {
 		t.Fatal("空の作成者トークンが受け入れられた")

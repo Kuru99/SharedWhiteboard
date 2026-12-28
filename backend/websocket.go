@@ -60,8 +60,8 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if board == nil {
-		// ボードが存在しない場合はデフォルトとしてpublicで扱う（後方互換）
-		board = &Board{ID: boardId, Visibility: VisibilityPublic}
+		http.Error(w, "ボードが見つかりません", http.StatusNotFound)
+		return
 	}
 
 	// 権限チェック
@@ -256,28 +256,16 @@ func removeFromBoardState(boardId, id string) {
 		return
 	}
 
-	// 一旦全削除し、対象ID以外を再登録する
-	if err := rdb.Del(ctx, key).Err(); err != nil {
-		log.Printf("Redis Del error: %v", err)
-		return
-	}
-
 	for _, msg := range msgs {
 		var data map[string]interface{}
-
 		if err := json.Unmarshal([]byte(msg), &data); err != nil {
-			if err := rdb.RPush(ctx, key, msg).Err(); err != nil {
-				log.Printf("Redis RPush error: %v", err)
-			}
 			continue
 		}
 
 		if dataId, ok := data["id"].(string); ok && dataId == id {
-			continue // このIDは削除対象なのでスキップ
-		}
-
-		if err := rdb.RPush(ctx, key, msg).Err(); err != nil {
-			log.Printf("Redis RPush error: %v", err)
+			if err := rdb.LRem(ctx, key, 0, msg).Err(); err != nil {
+				log.Printf("Redis LRem error: %v", err)
+			}
 		}
 	}
 }

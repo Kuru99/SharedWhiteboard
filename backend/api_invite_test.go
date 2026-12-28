@@ -9,6 +9,7 @@ import (
 	"time"
 )
 
+// TestAPI招待作成と使用 は招待の保存内容・有効期限なし設定と、使用後のセッション発行を確認する。
 func TestAPI招待作成と使用(t *testing.T) {
 	server := setupAPITest(t)
 	board := Board{ID: "invite-board", Title: "招待対象", Visibility: VisibilityPrivate, OwnerID: "owner-a"}
@@ -71,6 +72,7 @@ func TestAPI招待作成と使用(t *testing.T) {
 	}
 }
 
+// TestAPIViewによる招待作成拒否 はViewerが招待を作成できず、Redisにも招待が保存されないことを確認する。
 func TestAPIViewによる招待作成拒否(t *testing.T) {
 	server := setupAPITest(t)
 	board := Board{ID: "viewer-invite-board", Title: "Viewer", Visibility: VisibilityPrivate, OwnerID: "owner-a", EditPassword: "edit", ViewPassword: "view"}
@@ -101,6 +103,7 @@ func TestAPIViewによる招待作成拒否(t *testing.T) {
 	}
 }
 
+// TestAPI無効な招待トークン は未登録トークンを404で拒否し、Redisに余分なキーを作らないことを確認する。
 func TestAPI無効な招待トークン(t *testing.T) {
 	server := setupAPITest(t)
 	response := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/use",

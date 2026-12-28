@@ -162,6 +162,7 @@ func waitForBoardClientCount(t *testing.T, boardID string, want int) {
 	}
 }
 
+// TestWebSocketConnectDisconnectAndPrivateAuthorization は接続・切断時の登録状態と非公開ボードの無効トークン拒否を確認する。
 func TestWebSocketConnectDisconnectAndPrivateAuthorization(t *testing.T) {
 	t.Run("接続と切断でクライアント登録が更新される", func(t *testing.T) {
 		const boardID = "ws-connect-disconnect"
@@ -208,6 +209,7 @@ func TestWebSocketConnectDisconnectAndPrivateAuthorization(t *testing.T) {
 	})
 }
 
+// TestWebSocketRejectsMissingAndDeletedBoards は未登録・削除済みボードへの接続拒否とRedis・クライアント状態の不変性を確認する。
 func TestWebSocketRejectsMissingAndDeletedBoards(t *testing.T) {
 	t.Run("存在しないボード", func(t *testing.T) {
 		const boardID = "ws-missing-board"
@@ -316,6 +318,7 @@ func assertWebSocketBoardNotStored(t *testing.T, boardID string) {
 	}
 }
 
+// TestWebSocketBroadcastAndReconnectRestoresHistory は同一ボードへの配信、別ボードへの非配信、再接続時の履歴復元を確認する。
 func TestWebSocketBroadcastAndReconnectRestoresHistory(t *testing.T) {
 	const boardID = "ws-sync-history"
 	server := setupWebSocketIntegration(t)
@@ -395,6 +398,7 @@ func TestWebSocketBroadcastAndReconnectRestoresHistory(t *testing.T) {
 	waitForBoardClientCount(t, boardID, 2)
 }
 
+// TestWebSocketViewerCannotChangeOrBroadcastState はViewerの描画系操作が履歴を変えず、他クライアントにも届かないことを確認する。
 func TestWebSocketViewerCannotChangeOrBroadcastState(t *testing.T) {
 	const boardID = "ws-viewer-restricted"
 	server := setupWebSocketIntegration(t)
@@ -468,6 +472,7 @@ func TestWebSocketViewerCannotChangeOrBroadcastState(t *testing.T) {
 	}
 }
 
+// TestWebSocketConcurrentClientWrites は複数クライアントからの並行送信を全件受信できることを確認する。
 func TestWebSocketConcurrentClientWrites(t *testing.T) {
 	const (
 		boardID     = "ws-concurrent-writes"
@@ -536,6 +541,7 @@ func TestWebSocketConcurrentClientWrites(t *testing.T) {
 	}
 }
 
+// TestWebSocketServerClientConcurrentWritesAndClose は同一wsClientへの並行書き込みの完全性と書き込み中のclose完了を確認する。
 func TestWebSocketServerClientConcurrentWritesAndClose(t *testing.T) {
 	const (
 		boardID     = "ws-server-client-writes"
@@ -672,6 +678,7 @@ func TestWebSocketServerClientConcurrentWritesAndClose(t *testing.T) {
 	waitForBoardClientCount(t, boardID, 0)
 }
 
+// TestWebSocketDisconnectDuringBroadcastDoesNotStopDelivery は配信中の切断後も送信と他クライアントへの配信が継続することを確認する。
 func TestWebSocketDisconnectDuringBroadcastDoesNotStopDelivery(t *testing.T) {
 	const boardID = "ws-disconnect-during-broadcast"
 	server := setupWebSocketIntegration(t)

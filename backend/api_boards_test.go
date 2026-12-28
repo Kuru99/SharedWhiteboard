@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"testing"
 	"time"
 )
 
+// TestAPIボード作成 は公開・非公開ボードの作成結果、Redis保存内容、一覧登録、作成者セッションを確認する。
 func TestAPIボード作成(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -99,6 +99,7 @@ func TestAPIボード作成(t *testing.T) {
 	}
 }
 
+// TestAPIボード作成不正リクエスト は不正なJSONを拒否し、ボードを作成しないことを確認する。
 func TestAPIボード作成不正リクエスト(t *testing.T) {
 	tests := []struct {
 		name string
@@ -120,38 +121,29 @@ func TestAPIボード作成不正リクエスト(t *testing.T) {
 	}
 }
 
+// TestAPI不正な公開範囲の作成と空パスワード参加拒否 は不正な公開範囲と空パスワードでの参加を拒否することを確認する。
 func TestAPI不正な公開範囲の作成と空パスワード参加拒否(t *testing.T) {
 	server := setupAPITest(t)
 	response := requestAPITest(t, server, http.MethodPost, "/api/boards/create",
 		`{"title":"不正公開範囲","visibility":"unlisted","owner_id":"owner-a"}`, nil)
 	assertAPITestStatus(t, response, http.StatusBadRequest)
 
-	var payload struct {
-		Board Board `json:"board"`
+	if count, err := rdb.SCard(ctx, allBoardsKey).Result(); err != nil || count != 0 {
+		t.Fatalf("不正な公開範囲の作成後のボード数 = %d, want 0, err=%v", count, err)
 	}
-	joinBoardID := "invalid-visibility"
-	if response.status == http.StatusCreated {
-		decodeAPITestJSON(t, response.body, &payload)
-		if payload.Board.ID == "" {
-			t.Fatal("不正な公開範囲で作成されたボードのIDが空")
-		}
-		joinBoardID = payload.Board.ID
-	} else {
-		seedAPITestBoard(t, Board{
-			ID: joinBoardID, Title: "不正公開範囲", Visibility: Visibility("unlisted"), OwnerID: "owner-a",
-		})
-	}
+	const joinBoardID = "invalid-visibility"
+	seedAPITestBoard(t, Board{
+		ID: joinBoardID, Title: "非公開範囲", Visibility: Visibility("unlisted"), OwnerID: "owner-a",
+	})
 	joinResponse := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
 		fmt.Sprintf(`{"board_id":%q,"password":""}`, joinBoardID), nil)
 	assertAPITestStatus(t, joinResponse, http.StatusUnauthorized)
-	if response.status != http.StatusCreated {
-		count, err := rdb.SCard(ctx, allBoardsKey).Result()
-		if err != nil || count != 1 {
-			t.Errorf("無効ボード参加の確認用データ以外のボード数 = %d, want 1, err=%v", count, err)
-		}
+	if count, err := rdb.SCard(ctx, allBoardsKey).Result(); err != nil || count != 1 {
+		t.Errorf("空パスワード参加確認用データ以外のボード数 = %d, want 1, err=%v", count, err)
 	}
 }
 
+// TestAPIボード一覧公開範囲 は通常一覧とownerId指定時の公開・非公開ボードの絞り込みを確認する。
 func TestAPIボード一覧公開範囲(t *testing.T) {
 	server := setupAPITest(t)
 	seedAPITestBoard(t, Board{ID: "public-board", Title: "公開", Visibility: VisibilityPublic, OwnerID: "owner-a"})
@@ -179,6 +171,7 @@ func TestAPIボード一覧公開範囲(t *testing.T) {
 	}
 }
 
+// TestAPI公開情報に含まれるownerIdから非公開ボードを取得できない は公開ボード情報と通常一覧でowner_idが公開されず、非公開ボードも列挙されないことを確認する。
 func TestAPI公開情報に含まれるownerIdから非公開ボードを取得できない(t *testing.T) {
 	server := setupAPITest(t)
 	seedAPITestBoard(t, Board{ID: "public-owner-hint", Title: "公開", Visibility: VisibilityPublic, OwnerID: "private-owner"})
@@ -186,21 +179,34 @@ func TestAPI公開情報に含まれるownerIdから非公開ボードを取得�
 
 	publicResponse := requestAPITest(t, server, http.MethodGet, "/api/boards/info?boardId=public-owner-hint", "", nil)
 	assertAPITestStatus(t, publicResponse, http.StatusOK)
-	var publicBoard BoardPublic
-	decodeAPITestJSON(t, publicResponse.body, &publicBoard)
+	var publicFields map[string]json.RawMessage
+	decodeAPITestJSON(t, publicResponse.body, &publicFields)
+	if _, exists := publicFields["owner_id"]; exists {
+		t.Error("公開ボード情報にowner_idが含まれている")
+	}
 
-	listResponse := requestAPITest(t, server, http.MethodGet,
-		"/api/boards?"+url.Values{"ownerId": []string{publicBoard.OwnerID}}.Encode(), "", nil)
+	listResponse := requestAPITest(t, server, http.MethodGet, "/api/boards", "", nil)
 	assertAPITestStatus(t, listResponse, http.StatusOK)
-	var boards []BoardPublic
+	var boards []map[string]json.RawMessage
 	decodeAPITestJSON(t, listResponse.body, &boards)
+	if len(boards) != 1 {
+		t.Fatalf("通常のボード一覧 = %s, 公開ボード1件を期待", listResponse.body)
+	}
 	for _, board := range boards {
-		if board.ID == "secret-board" {
-			t.Errorf("公開情報から判明したownerIdで他人の非公開ボードが表示された: %+v", boards)
+		var boardID string
+		if err := json.Unmarshal(board["id"], &boardID); err != nil {
+			t.Fatalf("一覧のboard IDを解析できない: %v", err)
+		}
+		if boardID != "public-owner-hint" {
+			t.Errorf("通常一覧に非公開ボードまたは想定外のボードが含まれる: %s", listResponse.body)
+		}
+		if _, exists := board["owner_id"]; exists {
+			t.Errorf("ボード一覧にowner_idが含まれている: %s", listResponse.body)
 		}
 	}
 }
 
+// TestAPIボード情報取得 は公開情報の内容、パスワード非表示、存在しないIDへの404を確認する。
 func TestAPIボード情報取得(t *testing.T) {
 	server := setupAPITest(t)
 	board := Board{
@@ -215,11 +221,14 @@ func TestAPIボード情報取得(t *testing.T) {
 		assertAPITestStatus(t, response, http.StatusOK)
 		var public BoardPublic
 		decodeAPITestJSON(t, response.body, &public)
-		if public.ID != board.ID || public.Title != board.Title || public.OwnerID != board.OwnerID {
+		if public.ID != board.ID || public.Title != board.Title {
 			t.Errorf("ボード情報 = %+v", public)
 		}
 		var fields map[string]json.RawMessage
 		decodeAPITestJSON(t, response.body, &fields)
+		if _, exists := fields["owner_id"]; exists {
+			t.Error("レスポンスにowner_idが含まれている")
+		}
 		if _, exists := fields["edit_password"]; exists {
 			t.Error("レスポンスにedit_passwordが含まれている")
 		}
@@ -237,6 +246,7 @@ func TestAPIボード情報取得(t *testing.T) {
 	})
 }
 
+// TestAPIボード参加とセッション検証 は参加ロール、認証失敗、発行セッションの内容・有効期限を確認する。
 func TestAPIボード参加とセッション検証(t *testing.T) {
 	server := setupAPITest(t)
 	board := Board{
@@ -322,6 +332,7 @@ func TestAPIボード参加とセッション検証(t *testing.T) {
 	})
 }
 
+// TestAPI作成者によるボード削除 は作成者の削除成功と、他人による削除拒否・データ保持を確認する。
 func TestAPI作成者によるボード削除(t *testing.T) {
 	t.Run("作成者は削除できる", func(t *testing.T) {
 		server := setupAPITest(t)

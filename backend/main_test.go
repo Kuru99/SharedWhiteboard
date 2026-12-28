@@ -6,6 +6,7 @@ import (
 	"testing"
 )
 
+// TestCORSMiddleware はCORSヘッダーとOPTIONS時の処理、通常要求のハンドラー呼び出しを確認する。
 func TestCORSMiddleware(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -48,6 +49,7 @@ func TestCORSMiddleware(t *testing.T) {
 	}
 }
 
+// TestGetEnv は環境変数の値と未設定時の既定値を返すことを確認する。
 func TestGetEnv(t *testing.T) {
 	tests := []struct {
 		name         string

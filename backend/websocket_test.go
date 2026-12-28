@@ -6,6 +6,7 @@ import (
 	"testing"
 )
 
+// TestAddBoardIdToMessage はJSONオブジェクトへのboardId追加・上書きと、不正形式の拒否を確認する。
 func TestAddBoardIdToMessage(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -106,6 +107,7 @@ func TestAddBoardIdToMessage(t *testing.T) {
 	}
 }
 
+// TestRemoveBoardClient はクライアント削除後の残数と、最後の切断後にボード登録も消えることを確認する。
 func TestRemoveBoardClient(t *testing.T) {
 	const boardId = "remove-client-test"
 	first := &wsClient{}
@@ -143,6 +145,7 @@ func TestRemoveBoardClient(t *testing.T) {
 	}
 }
 
+// TestCanSendMessage はEditor・Viewerごとのメッセージ種別と不正JSONの送信可否を確認する。
 func TestCanSendMessage(t *testing.T) {
 	tests := []struct {
 		name string
@@ -178,6 +181,7 @@ func TestCanSendMessage(t *testing.T) {
 	}
 }
 
+// TestUpdateBoardStateInvalidMessages は不正JSON・未知の種別・IDなしundoで状態更新が行われないことを確認する。
 func TestUpdateBoardStateInvalidMessages(t *testing.T) {
 	tests := []struct {
 		name string
@@ -195,6 +199,7 @@ func TestUpdateBoardStateInvalidMessages(t *testing.T) {
 	}
 }
 
+// TestBroadcastToLocalClientsInvalidMessages は不正JSONやオブジェクト以外のPub/Subメッセージを安全に無視することを確認する。
 func TestBroadcastToLocalClientsInvalidMessages(t *testing.T) {
 	tests := []struct {
 		name string

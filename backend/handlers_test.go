@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// TestAPIHandlersRejectUnsupportedMethods は各APIハンドラーが未対応メソッドに405を返すことを確認する。
 func TestAPIHandlersRejectUnsupportedMethods(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -32,6 +33,7 @@ func TestAPIHandlersRejectUnsupportedMethods(t *testing.T) {
 	}
 }
 
+// TestAPIHandlersRejectInvalidJSON は各POST APIハンドラーが不正なJSONに400を返すことを確認する。
 func TestAPIHandlersRejectInvalidJSON(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -57,6 +59,7 @@ func TestAPIHandlersRejectInvalidJSON(t *testing.T) {
 	}
 }
 
+// TestAPIHandlersRejectMissingRequiredFields は必須項目が欠けたボード情報・削除要求を400で拒否することを確認する。
 func TestAPIHandlersRejectMissingRequiredFields(t *testing.T) {
 	tests := []struct {
 		name    string

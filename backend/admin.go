@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -64,12 +63,8 @@ func handleAdminDeleteBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// ボード本体・描画データ・所有者トークンを削除する。
-	metaKey := fmt.Sprintf(boardMetaKey, req.BoardID)
-	stateKey := fmt.Sprintf(boardStateKey, req.BoardID)
-	ownerKey := fmt.Sprintf(ownerTokenKey, req.BoardID)
-
-	if err := rdb.Del(ctx, metaKey, stateKey, ownerKey).Err(); err != nil {
+	// ボードと関連する描画・トークンデータを削除する。
+	if err := deleteBoardData(req.BoardID); err != nil {
 		log.Printf("Admin delete: failed to delete board data: %v", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
