@@ -1,0 +1,33 @@
+
+name: Go Tests
+
+on:
+  push:
+    branches:
+      - aaa
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Run Go Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      # リポジトリのコードを取得
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Goの実行環境を準備
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache-dependency-path: backend/go.sum
+
+      # Goのテストを実行
+      - name: Run tests
+        working-directory: backend
+        run: go test ./...
