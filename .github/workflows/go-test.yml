@@ -5,6 +5,10 @@ on:
   push:
     branches:
       - aaa
+
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
