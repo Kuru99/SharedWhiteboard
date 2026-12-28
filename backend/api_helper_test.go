@@ -11,8 +11,6 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
-
-	"github.com/go-redis/redis/v8"
 )
 
 type apiTestResponse struct {
@@ -24,33 +22,7 @@ type apiTestResponse struct {
 func setupAPITest(t *testing.T) *httptest.Server {
 	t.Helper()
 
-	previousRDB := rdb
-	testRDB := redis.NewClient(&redis.Options{
-		Addr: "127.0.0.1:6380",
-		DB:   15,
-	})
-	rdb = testRDB
-
-	if err := testRDB.Ping(ctx).Err(); err != nil {
-		_ = testRDB.Close()
-		rdb = previousRDB
-		t.Fatalf("テスト専用Redis (127.0.0.1:6380 DB 15) に接続できない: %v", err)
-	}
-	if err := testRDB.FlushDB(ctx).Err(); err != nil {
-		_ = testRDB.Close()
-		rdb = previousRDB
-		t.Fatalf("テスト専用Redisの初期化に失敗: %v", err)
-	}
-
-	t.Cleanup(func() {
-		if err := testRDB.FlushDB(ctx).Err(); err != nil {
-			t.Errorf("テスト専用Redisの後片付けに失敗: %v", err)
-		}
-		if err := testRDB.Close(); err != nil {
-			t.Errorf("テスト専用Redis接続の終了に失敗: %v", err)
-		}
-		rdb = previousRDB
-	})
+	setupTestRedis(t)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/boards", corsMiddleware(handleGetBoards))
