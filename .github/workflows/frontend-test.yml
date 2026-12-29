@@ -4,7 +4,7 @@ name: Frontend Build
 on:
   push:
     branches:
-      - aaa
+      - dev
 
   pull_request:
     branches:

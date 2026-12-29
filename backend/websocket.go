@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -33,8 +35,7 @@ var (
 	// WebSocketの設定
 	upgrader = websocket.Upgrader{
 		CheckOrigin: func(r *http.Request) bool {
-			origin := r.Header.Get("Origin")
-			return origin == "https://kuru99.github.io"
+			return isAllowedOrigin(r.Header.Get("Origin"))
 		},
 	}
 
@@ -42,6 +43,21 @@ var (
 	boardClients = make(map[string]map[*wsClient]bool)
 	clientsMu    sync.Mutex
 )
+
+func isAllowedOrigin(origin string) bool {
+	configuredOrigins := os.Getenv("ALLOWED_ORIGINS")
+	if configuredOrigins == "" {
+		return origin == "https://kuru99.github.io"
+	}
+
+	for _, allowedOrigin := range strings.Split(configuredOrigins, ",") {
+		allowedOrigin = strings.TrimSpace(allowedOrigin)
+		if allowedOrigin != "*" && origin == allowedOrigin {
+			return true
+		}
+	}
+	return false
+}
 
 func handleConnections(w http.ResponseWriter, r *http.Request) {
 	// boardIdをクエリパラメータから取得
