@@ -30,8 +30,16 @@ interface TextElement {
 type BoardElement = LineElement | TextElement;
 
 type Tool = 'pencil' | 'eraser' | 'text';
+type ConnectionStatus = 'connecting' | 'syncing' | 'connected' | 'disconnected' | 'reconnecting';
 
 const colors = ['#000000', '#eb4d4b', '#6ab04c', '#22a6b3', '#be2edd', '#f0932b'];
+const connectionStatusLabels: Record<ConnectionStatus, string> = {
+  connecting: '接続中',
+  syncing: '同期中',
+  connected: '接続済み',
+  disconnected: '切断',
+  reconnecting: '再接続中',
+};
 
 interface WhiteboardProps {
   boardId: string;
@@ -57,6 +65,22 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   // ロール（editor / viewer）
   const [role, setRole] = useState<'editor' | 'viewer'>('editor');
+  const [connectionStatus, setConnectionStatusState] = useState<ConnectionStatus>('connecting');
+  const connectionStatusRef = useRef<ConnectionStatus>('connecting');
+  const [syncCompleteReceived, setSyncCompleteReceived] = useState(false);
+  const syncCompleteReceivedRef = useRef(false);
+  const socketBoardIdRef = useRef(boardId);
+
+  const setConnectionStatus = (status: ConnectionStatus) => {
+    connectionStatusRef.current = status;
+    setConnectionStatusState(status);
+  };
+
+  const canEdit = () => (
+    socketBoardIdRef.current === boardId &&
+    connectionStatusRef.current === 'connected' &&
+    socketRef.current?.readyState === WebSocket.OPEN
+  );
 
   // 描画・パン用の内部状態
   const [isDrawing, setIsDrawing] = useState(false);
@@ -278,45 +302,124 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     currentStrokeRef.current = null;
     currentStrokePointsRef.current = [];
     currentUndoId.current = null;
+    socketBoardIdRef.current = boardId;
+    setConnectionStatus('connecting');
+    syncCompleteReceivedRef.current = false;
+    setSyncCompleteReceived(false);
 
     const wsHost = getWebSocketHost();
     connectionIdRef.current = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     const tokenParam = accessToken ? `&accessToken=${encodeURIComponent(accessToken)}` : '';
-    const socket = new WebSocket(`${wsHost}/ws?boardId=${boardId}${tokenParam}`);
-    socketRef.current = socket;
+    let active = true;
+    let reconnectTimer: number | null = null;
+    let syncTimer: number | null = null;
+    let reconnectAttempt = 0;
+    let socket: WebSocket | null = null;
 
-    socket.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        // ロールメッセージを処理
-        if (data.type === 'role') {
-          const r = data.role as 'editor' | 'viewer';
-          if (typeof data.guestId === 'string' && data.guestId) {
-            undoOwnerRef.current = data.guestId;
+    const connect = () => {
+      if (!active) return;
+      syncCompleteReceivedRef.current = false;
+      setSyncCompleteReceived(false);
+      connectionIdRef.current = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+      const nextSocket = new WebSocket(`${wsHost}/ws?boardId=${boardId}${tokenParam}`);
+      socket = nextSocket;
+      socketRef.current = nextSocket;
+
+      nextSocket.onopen = () => {
+        if (!active || socketRef.current !== nextSocket) return;
+        setElements([]);
+        elementsRef.current = [];
+        setConnectionStatus('syncing');
+        syncTimer = window.setTimeout(() => {
+          if (
+            active &&
+            socketRef.current === nextSocket &&
+            !syncCompleteReceivedRef.current
+          ) {
+            console.error(`WebSocket initial sync timed out for board ${boardId}`);
+            nextSocket.close();
           }
-          setRole(r);
-          if (onRoleUpdate) onRoleUpdate(r);
-          return;
-        }
-        // 同じ接続からの即時エコーだけ無視し、再接続時の履歴は受け取る
-        if (
-          data.clientId === clientIdRef.current &&
-          data.connectionId === connectionIdRef.current &&
-          data.type !== 'undo'
-        ) return;
+        }, 15_000);
+      };
 
-        if (data.type === 'draw_step') {
-          handleIncomingDrawStep(data);
-        } else if (data.type === 'text') {
-          handleIncomingText(data);
-        } else if (data.type === 'undo') {
-          handleIncomingUndo(data.id, data.undoOwner, data.undoId);
-        } else if (data.type === 'clear') {
-          setElements([]);
+      nextSocket.onmessage = (event) => {
+        if (!active || socketRef.current !== nextSocket) return;
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === 'role') {
+            const r = data.role as 'editor' | 'viewer';
+            if (typeof data.guestId === 'string' && data.guestId) {
+              undoOwnerRef.current = data.guestId;
+            }
+            setRole(r);
+            if (onRoleUpdate) onRoleUpdate(r);
+            return;
+          }
+          if (data.type === 'sync_complete') {
+            if (data.boardId !== boardId) {
+              console.error(`WebSocket sync-complete board mismatch: received ${data.boardId}, expected ${boardId}`);
+              return;
+            }
+            if (syncTimer !== null) {
+              window.clearTimeout(syncTimer);
+              syncTimer = null;
+            }
+            reconnectAttempt = 0;
+            syncCompleteReceivedRef.current = true;
+            setSyncCompleteReceived(true);
+            return;
+          }
+          // 同じ接続からの即時エコーだけ無視し、再接続時の履歴は受け取る
+          if (
+            data.clientId === clientIdRef.current &&
+            data.connectionId === connectionIdRef.current &&
+            data.type !== 'undo'
+          ) return;
+
+          if (data.type === 'draw_step') {
+            handleIncomingDrawStep(data);
+          } else if (data.type === 'text') {
+            handleIncomingText(data);
+          } else if (data.type === 'undo') {
+            handleIncomingUndo(data.id, data.undoOwner, data.undoId);
+          } else if (data.type === 'clear') {
+            setElements([]);
+          }
+        } catch (e) {
+          console.error('Error parsing WS message:', e);
         }
-      } catch (e) {
-        console.error("Error parsing WS message:", e);
-      }
+      };
+
+      nextSocket.onclose = (event) => {
+        if (!active || socketRef.current !== nextSocket) return;
+        socketRef.current = null;
+        if (syncTimer !== null) {
+          window.clearTimeout(syncTimer);
+          syncTimer = null;
+        }
+        syncCompleteReceivedRef.current = false;
+        setSyncCompleteReceived(false);
+        currentStrokeRef.current = null;
+        currentStrokePointsRef.current = [];
+        currentLineId.current = null;
+        currentUndoId.current = null;
+        setIsDrawing(false);
+        setIsPanning(false);
+        setTextInput(null);
+        setTextValue('');
+        setConnectionStatus('disconnected');
+        if (event.code !== 1000) {
+          console.warn(`WebSocket disconnected for board ${boardId} (${event.code}): ${event.reason || 'no reason'}`);
+        }
+
+        const delay = Math.min(1000 * (2 ** Math.min(reconnectAttempt, 4)), 10000);
+        reconnectAttempt += 1;
+        reconnectTimer = window.setTimeout(() => {
+          if (!active) return;
+          setConnectionStatus('reconnecting');
+          connect();
+        }, delay);
+      };
     };
 
     const resizeCanvas = () => {
@@ -324,11 +427,20 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
       if (canvas) {
         const parent = canvas.parentElement;
         if (parent) {
-          canvas.width = parent.clientWidth;
-          canvas.height = parent.clientHeight;
+          const width = parent.clientWidth;
+          const height = parent.clientHeight;
+          if (canvas.width !== width || canvas.height !== height) {
+            canvas.width = width;
+            canvas.height = height;
+          }
         }
       }
     };
+    const canvasParent = canvasRef.current?.parentElement ?? null;
+    const resizeObserver = canvasParent && typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(resizeCanvas)
+      : null;
+    if (canvasParent && resizeObserver) resizeObserver.observe(canvasParent);
 
     // グローバルキーボードショートカット
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -363,17 +475,44 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     window.addEventListener('resize', resizeCanvas);
     window.addEventListener('keydown', handleKeyDown);
     resizeCanvas();
+    connect();
 
     return () => {
+      active = false;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (syncTimer !== null) window.clearTimeout(syncTimer);
+      resizeObserver?.disconnect();
       window.removeEventListener('resize', resizeCanvas);
       window.removeEventListener('keydown', handleKeyDown);
-      socket.close();
+      if (socketRef.current === socket) socketRef.current = null;
+      socket?.close();
     };
   }, [boardId]);
 
   // 2a. Refをstateと同期（RAFループから参照するため）
   useEffect(() => { elementsRef.current = elements; }, [elements]);
   useEffect(() => { panOffsetRef.current = panOffset; }, [panOffset]);
+  useEffect(() => {
+    if (!syncCompleteReceived || connectionStatusRef.current !== 'syncing') return;
+    let firstFrame = 0;
+    let secondFrame = 0;
+    firstFrame = window.requestAnimationFrame(() => {
+      secondFrame = window.requestAnimationFrame(() => {
+        const socket = socketRef.current;
+        if (
+          syncCompleteReceivedRef.current &&
+          socket?.readyState === WebSocket.OPEN &&
+          connectionStatusRef.current === 'syncing'
+        ) {
+          setConnectionStatus('connected');
+        }
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(firstFrame);
+      if (secondFrame) window.cancelAnimationFrame(secondFrame);
+    };
+  }, [elements, syncCompleteReceived]);
 
   // 2b. RAFレンダーループ（Reactのレンダーサイクルと独立して60fps描画）
   useEffect(() => {
@@ -438,8 +577,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         const line = prev[index] as LineElement;
         const lastPoint = line.points[line.points.length - 1];
         
-        // localStorageから読み込み済みの場合、サーバーからの履歴リプレイと重複するため、
-        // 線の終端が繋がる場合のみ追加する（既に未来の点が含まれている場合は無視）
+        // 履歴内で同じ線の連続セグメントだけをつなぎ、重複したセグメントは無視する
         if (lastPoint && lastPoint.x === x0 && lastPoint.y === y0) {
           const updated = { ...line };
           updated.points = [...line.points, { x: x1, y: y1 }];
@@ -520,6 +658,8 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
       }
     }
 
+    if (!canEdit()) return;
+
     // 1本指またはマウス：描画のみ（テキスト配置はonClickで処理）
     if (tool !== 'text') {
       setIsDrawing(true);
@@ -550,6 +690,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     if (tool !== 'text') return;
     if (textInput) return; // すでに配置中の場合は何もしない
     if (role === 'viewer') return; // 閲覧者はテキスト入力不可
+    if (!canEdit()) return;
 
     const pos = getClientCoordinates(e);
     const worldPos = getWorldCoordinates(e);
@@ -596,6 +737,12 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     }
 
     if (!isDrawing) return;
+    if (!canEdit()) {
+      currentStrokeRef.current = null;
+      currentStrokePointsRef.current = [];
+      setIsDrawing(false);
+      return;
+    }
 
     const worldPos = getWorldCoordinates(e);
     const lineId = currentLineId.current;
@@ -619,8 +766,8 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
       };
 
       // WebSocketで送信（ワールド座標をそのまま送信）
-      if (socketRef.current?.readyState === WebSocket.OPEN) {
-        socketRef.current.send(
+      if (canEdit()) {
+        socketRef.current?.send(
           JSON.stringify({
             type: 'draw_step',
             clientId: clientIdRef.current,
@@ -654,24 +801,27 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     // 描画中ストロークをstateにコミット（ここで初めてsetElementsを呼ぶ）
     if (currentStrokeRef.current) {
       const stroke = currentStrokeRef.current;
-      setElements((prev) => [...prev, stroke]);
-      if (stroke.points.length === 1 && socketRef.current?.readyState === WebSocket.OPEN) {
-        const point = stroke.points[0];
-        socketRef.current.send(
-          JSON.stringify({
-            type: 'draw_step',
-            clientId: clientIdRef.current,
-            connectionId: connectionIdRef.current,
-            id: stroke.id,
-            undoId: stroke.undoId,
-            x0: point.x,
-            y0: point.y,
-            x1: point.x,
-            y1: point.y,
-            color: stroke.color,
-            width: stroke.width,
-          })
-        );
+      const socket = socketRef.current;
+      if (canEdit() && socket) {
+        if (stroke.points.length === 1) {
+          const point = stroke.points[0];
+          socket.send(
+            JSON.stringify({
+              type: 'draw_step',
+              clientId: clientIdRef.current,
+              connectionId: connectionIdRef.current,
+              id: stroke.id,
+              undoId: stroke.undoId,
+              x0: point.x,
+              y0: point.y,
+              x1: point.x,
+              y1: point.y,
+              color: stroke.color,
+              width: stroke.width,
+            })
+          );
+        }
+        setElements((prev) => [...prev, stroke]);
       }
       currentStrokeRef.current = null;
       currentStrokePointsRef.current = [];
@@ -727,6 +877,11 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   // 6. テキスト送信処理
   const submitText = () => {
     if (!textInput) return;
+    if (!canEdit()) {
+      setTextInput(null);
+      setTextValue('');
+      return;
+    }
 
     if (textValue.trim() !== '') {
       const textId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
@@ -745,10 +900,9 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         fontSize: fontSize,
       };
 
-      setElements((prev) => [...prev, newText]);
-
-      if (socketRef.current?.readyState === WebSocket.OPEN) {
-        socketRef.current.send(
+      const socket = socketRef.current;
+      if (socket) {
+        socket.send(
           JSON.stringify({
             type: 'text',
             clientId: clientIdRef.current,
@@ -762,6 +916,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
             fontSize: fontSize,
           })
         );
+        setElements((prev) => [...prev, newText]);
       }
     }
 
@@ -771,8 +926,8 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
 
   // 7. アクションツールバー処理
   const handleUndo = () => {
-    if (socketRef.current?.readyState === WebSocket.OPEN) {
-      socketRef.current.send(
+    if (canEdit()) {
+      socketRef.current?.send(
         JSON.stringify({
           type: 'undo',
           clientId: clientIdRef.current,
@@ -783,17 +938,18 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   };
 
   const handleClear = () => {
+    if (!canEdit()) return;
     if (window.confirm("本当にキャンバス全体を消去しますか？")) {
+      const socket = socketRef.current;
+      if (!socket || !canEdit()) return;
+      socket.send(
+        JSON.stringify({
+          type: 'clear',
+          clientId: clientIdRef.current,
+          connectionId: connectionIdRef.current,
+        })
+      );
       setElements([]);
-      if (socketRef.current?.readyState === WebSocket.OPEN) {
-        socketRef.current.send(
-          JSON.stringify({
-            type: 'clear',
-            clientId: clientIdRef.current,
-            connectionId: connectionIdRef.current,
-          })
-        );
-      }
     }
   };
 
@@ -810,30 +966,22 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     }
   };
 
-  const loadBoardFromLocalStorage = () => {
-    try {
-      const raw = localStorage.getItem(`board-${boardId}`);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as { elements?: BoardElement[] };
-      if (parsed?.elements && Array.isArray(parsed.elements)) {
-        setElements(parsed.elements);
-        elementsRef.current = parsed.elements;
-      }
-    } catch (error) {
-      console.error('Load board data error:', error);
+  useEffect(() => {
+    if (connectionStatus === 'connected' && canEdit()) {
+      saveBoardToLocalStorage(elements);
     }
-  };
-
-  useEffect(() => {
-    loadBoardFromLocalStorage();
-  }, [boardId]);
-
-  useEffect(() => {
-    saveBoardToLocalStorage(elements);
-  }, [boardId, elements]);
+  }, [boardId, connectionStatus, elements]);
 
   return (
     <div className="whiteboard-wrapper">
+      <div
+        className={`connection-status ${connectionStatus}`}
+        data-connection-state={connectionStatus}
+        role="status"
+        aria-live="polite"
+      >
+        {connectionStatusLabels[connectionStatus]}
+      </div>
       {/* 閲覧者バナー */}
       {role === 'viewer' && (
         <div style={{
@@ -994,13 +1142,23 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
 
             {/* 特殊操作 */}
             <div className="tool-group">
-              <button className="action-btn" onClick={handleUndo} title="元に戻す">
+              <button
+                className="action-btn"
+                onClick={handleUndo}
+                title="元に戻す"
+                disabled={!canEdit()}
+              >
                 ↩️ 元に戻す
               </button>
               <button className="action-btn" onClick={() => setPanOffset({ x: 0, y: 0 })} title="位置リセット">
                 🎯 位置リセット
               </button>
-              <button className="clear-btn" onClick={handleClear} title="全消去">
+              <button
+                className="clear-btn"
+                onClick={handleClear}
+                title="全消去"
+                disabled={!canEdit()}
+              >
                 🗑️ 全消去
               </button>
             </div>
@@ -1059,6 +1217,27 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
           display: flex;
           flex-direction: column;
           position: relative;
+        }
+        .connection-status {
+          position: absolute;
+          top: 12px;
+          right: 16px;
+          z-index: 3001;
+          padding: 4px 10px;
+          border-radius: 12px;
+          background: #e2e8f0;
+          color: #334155;
+          font-size: 0.75rem;
+          pointer-events: none;
+        }
+        .connection-status.connected {
+          background: #dcfce7;
+          color: #166534;
+        }
+        .connection-status.disconnected,
+        .connection-status.reconnecting {
+          background: #fee2e2;
+          color: #991b1b;
         }
         .whiteboard-canvas {
           cursor: ${tool === 'text' ? 'text' : isPanning ? 'grabbing' : 'crosshair'};

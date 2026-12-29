@@ -99,7 +99,7 @@ jobs:
           nohup env \
             VITE_API_BASE_URL=http://127.0.0.1:8000 \
             VITE_WS_BASE_URL=ws://127.0.0.1:8000 \
-            npm run dev -- --host 127.0.0.1 --port 5173 --strictPort \
+            npm run dev -- --base / --host 127.0.0.1 --port 5173 --strictPort \
             > "$RUNNER_TEMP/sharedwhiteboard-frontend.log" 2>&1 < /dev/null &
           echo $! > "$RUNNER_TEMP/sharedwhiteboard-frontend.pid"
 

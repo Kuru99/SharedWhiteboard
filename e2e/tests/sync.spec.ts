@@ -24,6 +24,7 @@ test('synchronizes identical canvas pixels to an independent browser context ove
       await firstPage.goto(`/?boardId=${encodeURIComponent(boardId)}`);
       await expect(firstPage.locator('canvas')).toBeVisible();
       await firstWebSocket;
+      await expect(firstPage.getByRole('status')).toHaveText('接続済み');
 
       const secondWebSocket = secondPage.waitForEvent('websocket', {
         predicate: (socket) => socket.url().includes(`/ws?boardId=${boardId}`),
@@ -31,6 +32,7 @@ test('synchronizes identical canvas pixels to an independent browser context ove
       await secondPage.goto(`/?boardId=${encodeURIComponent(boardId)}`);
       await expect(secondPage.locator('canvas')).toBeVisible();
       await secondWebSocket;
+      await expect(secondPage.getByRole('status')).toHaveText('接続済み');
 
       await expect.poll(async () => {
         const [first, second] = await Promise.all([

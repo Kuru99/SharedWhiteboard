@@ -17,7 +17,14 @@ export async function createPublicBoard(page: Page, title: string): Promise<stri
 
   await expect(page.locator('canvas')).toBeVisible();
   await expect(page.getByRole('banner').getByText(title, { exact: true })).toBeVisible();
+  await expect(page.getByRole('status')).toHaveText('接続済み');
   return result.board.id;
+}
+
+export async function openPublicBoard(page: Page, boardId: string): Promise<void> {
+  await page.goto(`/?boardId=${encodeURIComponent(boardId)}`);
+  await expect(page.locator('canvas')).toBeVisible();
+  await expect(page.getByRole('status')).toHaveText('接続済み');
 }
 
 export async function drawnPixelCount(page: Page): Promise<number> {
@@ -49,6 +56,38 @@ export async function canvasDimensions(page: Page): Promise<{
     matchParent: canvas.width === canvas.parentElement?.clientWidth &&
       canvas.height === canvas.parentElement?.clientHeight,
   }));
+}
+
+export async function canvasPixelBounds(page: Page): Promise<{
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+} | null> {
+  return page.locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
+    const context = canvas.getContext('2d');
+    if (!context) {
+      throw new Error('Canvas 2D context is unavailable');
+    }
+
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let minX = canvas.width;
+    let minY = canvas.height;
+    let maxX = -1;
+    let maxY = -1;
+    for (let index = 3; index < pixels.length; index += 4) {
+      if (pixels[index] === 0) continue;
+      const pixelIndex = (index - 3) / 4;
+      const x = pixelIndex % canvas.width;
+      const y = Math.floor(pixelIndex / canvas.width);
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
+
+    return maxX < 0 ? null : { minX, minY, maxX, maxY };
+  });
 }
 
 export interface CanvasPixelSnapshot {

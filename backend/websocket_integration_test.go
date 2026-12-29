@@ -158,6 +158,10 @@ func assertWebSocketRole(t *testing.T, conn *websocket.Conn, want Role) {
 	if message["type"] != "role" || message["role"] != string(want) {
 		t.Fatalf("WebSocket初回roleメッセージ = %v, want role %q", message, want)
 	}
+	syncMessage := readWebSocketJSON(t, conn)
+	if syncMessage["type"] != "sync_complete" {
+		t.Fatalf("初期同期完了メッセージ = %v, want type sync_complete", syncMessage)
+	}
 }
 
 func writeWebSocketJSON(t *testing.T, conn *websocket.Conn, message string) {

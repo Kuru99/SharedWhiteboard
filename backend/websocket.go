@@ -115,6 +115,19 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	syncCompleteMsg, err := json.Marshal(map[string]string{
+		"type":    "sync_complete",
+		"boardId": boardId,
+	})
+	if err != nil {
+		log.Printf("Failed to encode sync-complete message for board %s: %v", boardId, err)
+		return
+	}
+	if err := client.writeMessage(websocket.TextMessage, syncCompleteMsg); err != nil {
+		log.Printf("Failed to send sync-complete message for board %s: %v", boardId, err)
+		return
+	}
+
 	clientsMu.Lock()
 	if boardClients[boardId] == nil {
 		boardClients[boardId] = make(map[*wsClient]bool)
@@ -245,7 +258,7 @@ func sendStateToBoardClient(client *wsClient, boardId string) error {
 	msgs, err := rdb.LRange(ctx, key, 0, -1).Result()
 	if err != nil {
 		log.Printf("Redis LRange error: %v", err)
-		return nil
+		return err
 	}
 
 	for _, msg := range msgs {
