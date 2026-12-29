@@ -1,22 +1,71 @@
 import { expect, test } from '@playwright/test';
-import { createPublicBoard, drawLine, expectCanvasToContainDrawing } from './helpers';
+import {
+  canvasDimensions,
+  canvasPixelSnapshot,
+  compareCanvasPixels,
+  createPublicBoard,
+  drawLine,
+  drawnPixelCount,
+  expectCanvasToContainDrawing,
+} from './helpers';
 
-test('synchronizes a drawn line to an independent browser context over WebSocket', async ({ browser, page }) => {
-  const boardId = await createPublicBoard(page, `E2E sync ${Date.now()}`);
-  const secondContext = await browser.newContext();
+test('synchronizes identical canvas pixels to an independent browser context over WebSocket', async ({ browser }) => {
+  const viewport = { width: 1280, height: 900 };
+  const firstContext = await browser.newContext({ viewport, deviceScaleFactor: 1 });
   try {
-    const secondPage = await secondContext.newPage();
-    const webSocketConnected = secondPage.waitForEvent('websocket', {
-      predicate: (socket) => socket.url().includes(`/ws?boardId=${boardId}`),
-    });
-    await secondPage.goto(`/?boardId=${encodeURIComponent(boardId)}`);
-    await expect(secondPage.locator('canvas')).toBeVisible();
-    await webSocketConnected;
+    const secondContext = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+    try {
+      const firstPage = await firstContext.newPage();
+      const secondPage = await secondContext.newPage();
+      const boardId = await createPublicBoard(firstPage, `E2E sync ${Date.now()}`);
+      const firstWebSocket = firstPage.waitForEvent('websocket', {
+        predicate: (socket) => socket.url().includes(`/ws?boardId=${boardId}`),
+      });
+      await firstPage.goto(`/?boardId=${encodeURIComponent(boardId)}`);
+      await expect(firstPage.locator('canvas')).toBeVisible();
+      await firstWebSocket;
 
-    await drawLine(page);
-    await expectCanvasToContainDrawing(page);
-    await expectCanvasToContainDrawing(secondPage);
+      const secondWebSocket = secondPage.waitForEvent('websocket', {
+        predicate: (socket) => socket.url().includes(`/ws?boardId=${boardId}`),
+      });
+      await secondPage.goto(`/?boardId=${encodeURIComponent(boardId)}`);
+      await expect(secondPage.locator('canvas')).toBeVisible();
+      await secondWebSocket;
+
+      await expect.poll(async () => {
+        const [first, second] = await Promise.all([
+          canvasDimensions(firstPage),
+          canvasDimensions(secondPage),
+        ]);
+        return {
+          dimensionsMatch: first.width > 0 && first.height > 0 &&
+            first.width === second.width && first.height === second.height &&
+            first.matchParent && second.matchParent,
+          first,
+          second,
+        };
+      }).toMatchObject({ dimensionsMatch: true });
+      await expect.poll(() => drawnPixelCount(secondPage)).toBe(0);
+
+      await drawLine(firstPage);
+      await expectCanvasToContainDrawing(firstPage);
+      await expectCanvasToContainDrawing(secondPage);
+
+      await expect.poll(async () => compareCanvasPixels(
+        await canvasPixelSnapshot(firstPage),
+        await canvasPixelSnapshot(secondPage),
+      ), {
+        timeout: 15_000,
+        intervals: [100, 250, 500, 1_000],
+      }).toMatchObject({
+        dimensionsMatch: true,
+        pixelDataLengthMatch: true,
+        differentPixelCount: 0,
+      });
+    } finally {
+      await secondContext.close();
+    }
   } finally {
-    await secondContext.close();
+    await firstContext.close();
   }
 });
