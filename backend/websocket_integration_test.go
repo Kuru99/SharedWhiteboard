@@ -497,6 +497,137 @@ func TestWebSocketBroadcastAndReconnectRestoresHistory(t *testing.T) {
 	}
 }
 
+// TestWebSocketInitialSyncDoesNotDropConcurrentOperation は履歴取得直後に
+// 別ユーザーの操作が入る競合を固定タイミングで作り、履歴・Pub/Sub間の
+// 取りこぼしと二重配信が発生しないことを確認する。
+func TestWebSocketInitialSyncDoesNotDropConcurrentOperation(t *testing.T) {
+	const boardID = "ws-initial-sync-race"
+	server := setupWebSocketIntegration(t)
+	seedWebSocketBoard(t, Board{ID: boardID, Title: "初期同期競合", Visibility: VisibilityPublic})
+	historyPayload := fmt.Sprintf(`{"type":"draw_step","id":"before-sync","boardId":%q}`, boardID)
+	if err := rdb.RPush(ctx, fmt.Sprintf(boardStateKey, boardID), historyPayload).Err(); err != nil {
+		t.Fatalf("初期履歴の保存に失敗: %v", err)
+	}
+
+	snapshotReady := make(chan struct{})
+	releaseSync := make(chan struct{})
+	var releaseOnce sync.Once
+	initialSyncSnapshotHook = func() {
+		close(snapshotReady)
+		<-releaseSync
+	}
+	defer func() {
+		initialSyncSnapshotHook = nil
+		releaseOnce.Do(func() { close(releaseSync) })
+	}()
+
+	type dialResult struct {
+		conn     *websocket.Conn
+		response *http.Response
+		err      error
+	}
+	token, err := createSession(boardID, RoleEditor, "sync-race-guest")
+	if err != nil {
+		t.Fatalf("競合テスト用Sessionの作成に失敗: %v", err)
+	}
+	resultCh := make(chan dialResult, 1)
+	go func() {
+		target, parseErr := url.Parse(server.URL)
+		if parseErr != nil {
+			resultCh <- dialResult{err: parseErr}
+			return
+		}
+		target.Scheme = "ws"
+		target.Path = "/ws"
+		query := target.Query()
+		query.Set("boardId", boardID)
+		query.Set("accessToken", token)
+		target.RawQuery = query.Encode()
+		headers := http.Header{}
+		headers.Set("Origin", wsTestOrigin)
+		conn, response, err := websocket.DefaultDialer.Dial(target.String(), headers)
+		resultCh <- dialResult{conn: conn, response: response, err: err}
+	}()
+
+	select {
+	case <-snapshotReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("初期履歴取得の競合タイミングに到達しなかった")
+	}
+	duringSync := fmt.Sprintf(`{"type":"draw_step","id":"during-sync","boardId":%q,"x0":1,"y0":2,"x1":3,"y1":4}`, boardID)
+	if updated, _ := updateBoardState(boardID, "other-guest", []byte(duringSync)); !updated {
+		t.Fatal("同期中の描画操作をRedisへ保存できなかった")
+	}
+	// 履歴を作成した元のPub/Sub配信が遅れて届くケースを再現する。
+	if err := rdb.Publish(ctx, channelName, historyPayload).Err(); err != nil {
+		t.Fatalf("履歴操作の遅延Pub/Sub配信に失敗: %v", err)
+	}
+
+	releaseOnce.Do(func() { close(releaseSync) })
+	result := <-resultCh
+	if result.err != nil {
+		if result.response != nil && result.response.Body != nil {
+			_ = result.response.Body.Close()
+		}
+		t.Fatalf("競合テスト用WebSocket接続に失敗: %v", result.err)
+	}
+	defer result.conn.Close()
+
+	seenBefore := 0
+	seenDuring := 0
+	beforeIndex := -1
+	duringIndex := -1
+	roleIndex := -1
+	syncCompleteIndex := -1
+	messageIndex := 0
+	for syncCompleteIndex < 0 {
+		message := readWebSocketJSON(t, result.conn)
+		switch message["type"] {
+		case "draw_step":
+			messageIndex++
+			switch message["id"] {
+			case "before-sync":
+				seenBefore++
+				beforeIndex = messageIndex
+			case "during-sync":
+				seenDuring++
+				duringIndex = messageIndex
+			}
+		case "role":
+			roleIndex = messageIndex
+			messageIndex++
+		case "sync_complete":
+			syncCompleteIndex = messageIndex
+		}
+	}
+
+	if seenBefore != 1 {
+		t.Fatalf("初期履歴の受信回数 = %d, want 1", seenBefore)
+	}
+	if seenDuring != 1 {
+		t.Fatalf("同期中操作の受信回数 = %d, want 1", seenDuring)
+	}
+	if beforeIndex < 0 || duringIndex < 0 || roleIndex < duringIndex || syncCompleteIndex <= roleIndex {
+		t.Fatalf("初期同期メッセージの順序が不正: before=%d during=%d role=%d sync_complete=%d", beforeIndex, duringIndex, roleIndex, syncCompleteIndex)
+	}
+	if states, err := rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result(); err != nil {
+		t.Fatalf("同期後の履歴取得に失敗: %v", err)
+	} else if count := countMessagesWithID(states, "during-sync"); count != 1 {
+		t.Fatalf("同期中操作のRedis保存回数 = %d, want 1", count)
+	}
+}
+
+func countMessagesWithID(messages []string, id string) int {
+	count := 0
+	for _, message := range messages {
+		var data map[string]interface{}
+		if json.Unmarshal([]byte(message), &data) == nil && data["id"] == id {
+			count++
+		}
+	}
+	return count
+}
+
 // TestWebSocketUndoIsGuestScopedAndUsesServerOperationID はSessionのGuestID、操作ID衝突、複数接続間の履歴共有を確認する。
 func TestWebSocketUndoIsGuestScopedAndUsesServerOperationID(t *testing.T) {
 	const boardID = "ws-guest-undo"

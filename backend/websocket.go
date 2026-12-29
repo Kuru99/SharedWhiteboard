@@ -8,13 +8,28 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
+
+const initialSyncBarrierType = "__initial_sync_barrier"
+const initialSyncBarrierTimeout = 5 * time.Second
 
 type wsClient struct {
 	conn    *websocket.Conn
 	writeMu sync.Mutex
+
+	// syncMu serializes the initial snapshot and Pub/Sub delivery for this
+	// client.  A client is registered before its snapshot is read so that an
+	// update cannot be lost while it is connecting.
+	syncMu          sync.Mutex
+	syncing         bool
+	pendingMessages [][]byte
+	initialMessages map[string]int
+	syncToken       string
+	syncBarrier     chan struct{}
 }
 
 func (c *wsClient) writeMessage(messageType int, data []byte) error {
@@ -31,6 +46,42 @@ func (c *wsClient) close() error {
 	return c.conn.Close()
 }
 
+// deliver は同期中のクライアントへの配信を保留し、同期完了後に通常配信へ
+// 切り替える。同期中に履歴として既に送ったpayloadがPub/Subで遅れて届く
+// ケースは synchronizeWebSocketClient 側で重複排除する。
+func (c *wsClient) deliver(msg []byte) error {
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
+
+	if c.syncing {
+		messageCopy := append([]byte(nil), msg...)
+		c.pendingMessages = append(c.pendingMessages, messageCopy)
+		return nil
+	}
+
+	return c.writeMessage(websocket.TextMessage, msg)
+}
+
+func (c *wsClient) signalSyncBarrier(token string) {
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
+
+	if c.syncing && c.syncToken == token && c.syncBarrier != nil {
+		close(c.syncBarrier)
+		c.syncBarrier = nil
+	}
+}
+
+func (c *wsClient) cancelSyncBarrier() {
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
+
+	if c.syncing && c.syncBarrier != nil {
+		close(c.syncBarrier)
+		c.syncBarrier = nil
+	}
+}
+
 var (
 	// WebSocketの設定
 	upgrader = websocket.Upgrader{
@@ -42,6 +93,10 @@ var (
 	// 接続されているクライアントを管理（ボードID -> クライアント接続）
 	boardClients = make(map[string]map[*wsClient]bool)
 	clientsMu    sync.Mutex
+
+	// initialSyncSnapshotHook は同期競合を決定的に検証するためのテスト用フック。
+	// 通常はnilで、ランタイムの通信経路には影響しない。
+	initialSyncSnapshotHook func()
 )
 
 func isAllowedOrigin(origin string) bool {
@@ -95,39 +150,15 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := &wsClient{conn: ws}
+	client := &wsClient{
+		conn:            ws,
+		syncing:         true,
+		initialMessages: make(map[string]int),
+	}
 	defer client.close()
 
-	// 新クライアントに既存の描画状態を送信
-	if err := sendStateToBoardClient(client, boardId); err != nil {
-		return
-	}
-
-	// 最初にrole情報を送信
-	roleMsg, _ := json.Marshal(map[string]string{
-		"type":    "role",
-		"role":    string(role),
-		"guestId": session.GuestID,
-	})
-
-	if err := client.writeMessage(websocket.TextMessage, roleMsg); err != nil {
-		log.Printf("Failed to send role message: %v", err)
-		return
-	}
-
-	syncCompleteMsg, err := json.Marshal(map[string]string{
-		"type":    "sync_complete",
-		"boardId": boardId,
-	})
-	if err != nil {
-		log.Printf("Failed to encode sync-complete message for board %s: %v", boardId, err)
-		return
-	}
-	if err := client.writeMessage(websocket.TextMessage, syncCompleteMsg); err != nil {
-		log.Printf("Failed to send sync-complete message for board %s: %v", boardId, err)
-		return
-	}
-
+	// 登録を履歴取得より先に行い、同期中のPub/Sub配信をクライアント単位で
+	// 保留する。履歴送信と保留配信を直列化し、同期完了後に通常配信へ移行する。
 	clientsMu.Lock()
 	if boardClients[boardId] == nil {
 		boardClients[boardId] = make(map[*wsClient]bool)
@@ -135,6 +166,11 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 	boardClients[boardId][client] = true
 	clientsMu.Unlock()
 	defer removeBoardClient(boardId, client)
+
+	if err := synchronizeWebSocketClient(client, boardId, role, session.GuestID); err != nil {
+		log.Printf("Failed to synchronize new client for board %s: %v", boardId, err)
+		return
+	}
 
 	log.Printf("New client connected to board: %s (role: %s)", boardId, role)
 
@@ -246,18 +282,28 @@ func closeBoardClients(boardId string) {
 	clientsMu.Unlock()
 
 	for client := range clients {
+		client.cancelSyncBarrier()
 		if err := client.close(); err != nil {
 			log.Printf("Failed to close client for deleted board %s: %v", boardId, err)
 		}
 	}
 }
 
-// sendStateToBoardClient は新たに接続したクライアントに保存済みの状態を全て送信する
-func sendStateToBoardClient(client *wsClient, boardId string) error {
+func readBoardState(boardId string) ([]string, error) {
 	key := fmt.Sprintf(boardStateKey, boardId)
 	msgs, err := rdb.LRange(ctx, key, 0, -1).Result()
 	if err != nil {
 		log.Printf("Redis LRange error: %v", err)
+		return nil, err
+	}
+	return msgs, nil
+}
+
+// sendStateToBoardClient は新たに接続したクライアントに保存済みの状態を全て送信する。
+// 同期の競合制御が必要な接続処理では synchronizeWebSocketClient を使用する。
+func sendStateToBoardClient(client *wsClient, boardId string) error {
+	msgs, err := readBoardState(boardId)
+	if err != nil {
 		return err
 	}
 
@@ -273,6 +319,101 @@ func sendStateToBoardClient(client *wsClient, boardId string) error {
 		len(msgs),
 		boardId,
 	)
+	return nil
+}
+
+// synchronizeWebSocketClient は履歴、同期中に届いたPub/Subメッセージ、role、
+// sync_complete の順序を1つのクライアントについて保証する。
+//
+// boardClientsへの登録後に履歴を読み取り、Redisの処理順を確定するための
+// barrierをPub/Subへ送る。barrierより前の更新はすべて保留キューへ入り、
+// 履歴に含まれている分だけ重複排除してからroleとsync_completeを送信する。
+func synchronizeWebSocketClient(client *wsClient, boardId string, role Role, guestID string) error {
+	client.syncMu.Lock()
+
+	msgs, err := readBoardState(boardId)
+	if err != nil {
+		client.syncMu.Unlock()
+		return err
+	}
+	if hook := initialSyncSnapshotHook; hook != nil {
+		hook()
+	}
+	for _, msg := range msgs {
+		client.initialMessages[msg]++
+		if err := client.writeMessage(websocket.TextMessage, []byte(msg)); err != nil {
+			client.syncMu.Unlock()
+			return err
+		}
+	}
+
+	token := uuid.NewString()
+	barrier := make(chan struct{})
+	client.syncToken = token
+	client.syncBarrier = barrier
+	client.syncMu.Unlock()
+
+	barrierMsg, err := json.Marshal(map[string]string{
+		"type":    initialSyncBarrierType,
+		"boardId": boardId,
+		"token":   token,
+	})
+	if err != nil {
+		return err
+	}
+	if err := rdb.Publish(ctx, channelName, barrierMsg).Err(); err != nil {
+		return err
+	}
+
+	timer := time.NewTimer(initialSyncBarrierTimeout)
+	defer timer.Stop()
+	select {
+	case <-barrier:
+	case <-timer.C:
+		return fmt.Errorf("initial sync barrier timed out for board %s", boardId)
+	}
+
+	client.syncMu.Lock()
+	defer client.syncMu.Unlock()
+
+	for _, msg := range client.pendingMessages {
+		if client.initialMessages[string(msg)] > 0 {
+			client.initialMessages[string(msg)]--
+			continue
+		}
+		if err := client.writeMessage(websocket.TextMessage, msg); err != nil {
+			return err
+		}
+	}
+	client.pendingMessages = nil
+
+	roleMsg, err := json.Marshal(map[string]string{
+		"type":    "role",
+		"role":    string(role),
+		"guestId": guestID,
+	})
+	if err != nil {
+		return err
+	}
+	if err := client.writeMessage(websocket.TextMessage, roleMsg); err != nil {
+		return err
+	}
+
+	syncCompleteMsg, err := json.Marshal(map[string]string{
+		"type":    "sync_complete",
+		"boardId": boardId,
+	})
+	if err != nil {
+		return err
+	}
+	if err := client.writeMessage(websocket.TextMessage, syncCompleteMsg); err != nil {
+		return err
+	}
+
+	client.initialMessages = nil
+	client.syncToken = ""
+	client.syncBarrier = nil
+	client.syncing = false
 	return nil
 }
 
@@ -591,6 +732,9 @@ func handleRedisPubSub() {
 		if msg.Channel != channelName {
 			continue
 		}
+		if signalInitialSyncBarrier([]byte(msg.Payload)) {
+			continue
+		}
 		// Redisから受け取ったメッセージを、対応するボードのクライアントに送信
 		broadcastToLocalClients([]byte(msg.Payload))
 	}
@@ -598,6 +742,30 @@ func handleRedisPubSub() {
 
 func publishBoardDeleted(boardId string) error {
 	return rdb.Publish(ctx, boardDeletedChannelName, boardId).Err()
+}
+
+// signalInitialSyncBarrier は初期同期自身が発行したbarrierだけを消費し、
+// 同じボードの同期中クライアントへ到達を通知する。
+func signalInitialSyncBarrier(msg []byte) bool {
+	var data struct {
+		Type    string `json:"type"`
+		BoardID string `json:"boardId"`
+		Token   string `json:"token"`
+	}
+	if err := json.Unmarshal(msg, &data); err != nil || data.Type != initialSyncBarrierType || data.BoardID == "" || data.Token == "" {
+		return false
+	}
+
+	clientsMu.Lock()
+	clients := make([]*wsClient, 0, len(boardClients[data.BoardID]))
+	for client := range boardClients[data.BoardID] {
+		clients = append(clients, client)
+	}
+	clientsMu.Unlock()
+	for _, client := range clients {
+		client.signalSyncBarrier(data.Token)
+	}
+	return true
 }
 
 func broadcastToLocalClients(msg []byte) {
@@ -624,7 +792,7 @@ func broadcastToLocalClients(msg []byte) {
 	clientsMu.Unlock()
 
 	for _, client := range clients {
-		if err := client.writeMessage(websocket.TextMessage, msg); err != nil {
+		if err := client.deliver(msg); err != nil {
 			log.Printf("Write error: %v", err)
 			removeBoardClient(boardId, client)
 			if closeErr := client.close(); closeErr != nil {
