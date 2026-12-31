@@ -61,6 +61,13 @@ func (c *wsClient) writeMessage(messageType int, data []byte) error {
 	return c.conn.WriteMessage(messageType, data)
 }
 
+func (c *wsClient) writePing() error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	return c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteTimeout))
+}
+
 func (c *wsClient) startPingLoop(done <-chan struct{}) {
 	ticker := time.NewTicker(wsPingInterval)
 	defer ticker.Stop()
@@ -70,7 +77,7 @@ func (c *wsClient) startPingLoop(done <-chan struct{}) {
 		case <-done:
 			return
 		case <-ticker.C:
-			if err := c.writeMessage(websocket.PingMessage, nil); err != nil {
+			if err := c.writePing(); err != nil {
 				log.Printf("Ping error: %v", err)
 				_ = c.close()
 				return
@@ -205,26 +212,6 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 	}
 	defer client.close()
 
-	if err := ws.SetReadDeadline(time.Now().Add(wsReadTimeout)); err != nil {
-		log.Printf("Failed to set initial read deadline for board %s: %v", boardId, err)
-		return
-	}
-	ws.SetPongHandler(func(string) error {
-		return ws.SetReadDeadline(time.Now().Add(wsReadTimeout))
-	})
-
-	pingDone := make(chan struct{})
-	pingFinished := make(chan struct{})
-	go func() {
-		defer close(pingFinished)
-		client.startPingLoop(pingDone)
-	}()
-	defer func() {
-		close(pingDone)
-		_ = client.close()
-		<-pingFinished
-	}()
-
 	// 登録を履歴取得より先に行い、同期中のPub/Sub配信をクライアント単位で
 	// 保留する。履歴送信と保留配信を直列化し、同期完了後に通常配信へ移行する。
 	clientsMu.Lock()
@@ -250,6 +237,26 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 	if !exists {
 		return
 	}
+
+	if err := ws.SetReadDeadline(time.Now().Add(wsReadTimeout)); err != nil {
+		log.Printf("Failed to set initial read deadline for board %s: %v", boardId, err)
+		return
+	}
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(wsReadTimeout))
+	})
+
+	pingDone := make(chan struct{})
+	pingFinished := make(chan struct{})
+	go func() {
+		defer close(pingFinished)
+		client.startPingLoop(pingDone)
+	}()
+	defer func() {
+		close(pingDone)
+		_ = client.close()
+		<-pingFinished
+	}()
 
 	for {
 		// クライアントからメッセージを受信

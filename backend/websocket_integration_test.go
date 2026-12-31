@@ -1783,7 +1783,13 @@ func TestWebSocketPingPongAndReadDeadline(t *testing.T) {
 		assertWebSocketRole(t, conn, RoleEditor)
 		waitForBoardClientCount(t, boardID, 1)
 
-		// ReadMessageを回しながらReadTimeoutより長く待機する（GorillaクライアントはPingへ自動でPongを返す）。
+		var pingCount atomic.Int32
+		conn.SetPingHandler(func(appData string) error {
+			pingCount.Add(1)
+			return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(time.Second))
+		})
+
+		// ReadMessageを回しながらReadTimeoutより長く待機する。
 		readErrCh := make(chan error, 1)
 		receivedCh := make(chan map[string]interface{}, 1)
 		go func() {
@@ -1816,6 +1822,75 @@ func TestWebSocketPingPongAndReadDeadline(t *testing.T) {
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("Pong維持後のメッセージ受信がタイムアウトした")
+		}
+		if pingCount.Load() == 0 {
+			t.Fatal("サーバーからのPingフレームを受信できなかった")
+		}
+	})
+
+	t.Run("初期同期完了前にPingループが動作しない", func(t *testing.T) {
+		const boardID = "ws-no-ping-during-initial-sync"
+		restoreTimeouts(t, 200*time.Millisecond, time.Second, 20*time.Millisecond)
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "初期同期中Ping抑止", Visibility: VisibilityPublic})
+
+		snapshotReady := make(chan struct{})
+		releaseSync := make(chan struct{})
+		var releaseOnce sync.Once
+		initialSyncSnapshotHook = func() {
+			close(snapshotReady)
+			<-releaseSync
+		}
+		defer func() {
+			initialSyncSnapshotHook = nil
+			releaseOnce.Do(func() { close(releaseSync) })
+		}()
+
+		token, err := createSession(boardID, RoleEditor, "no-ping-sync-guest")
+		if err != nil {
+			t.Fatalf("Session作成に失敗: %v", err)
+		}
+		dialResultCh := make(chan struct {
+			conn     *websocket.Conn
+			response *http.Response
+			err      error
+		}, 1)
+		go func() {
+			conn, response, err := dialWebSocketTest(t, server, boardID, token)
+			dialResultCh <- struct {
+				conn     *websocket.Conn
+				response *http.Response
+				err      error
+			}{conn: conn, response: response, err: err}
+		}()
+
+		select {
+		case <-snapshotReady:
+		case <-time.After(5 * time.Second):
+			t.Fatal("初期同期スナップショット位置に到達しなかった")
+		}
+
+		// Ping間隔の複数回分を初期同期中に待機してから同期を再開する。
+		time.Sleep(100 * time.Millisecond)
+		releaseOnce.Do(func() { close(releaseSync) })
+
+		result := <-dialResultCh
+		if result.err != nil {
+			if result.response != nil && result.response.Body != nil {
+				_ = result.response.Body.Close()
+			}
+			t.Fatalf("初期同期後の接続に失敗: %v", result.err)
+		}
+		defer result.conn.Close()
+
+		var pingBeforeSyncComplete atomic.Int32
+		result.conn.SetPingHandler(func(appData string) error {
+			pingBeforeSyncComplete.Add(1)
+			return result.conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(time.Second))
+		})
+		assertWebSocketRole(t, result.conn, RoleEditor)
+		if pingBeforeSyncComplete.Load() != 0 {
+			t.Fatalf("初期同期完了前にPingを受信した: count=%d", pingBeforeSyncComplete.Load())
 		}
 	})
 
