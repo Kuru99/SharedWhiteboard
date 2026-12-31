@@ -258,5 +258,25 @@
 
 .ui-modal__footer {
   justify-content: flex-end;
+  flex-wrap: wrap;
   border-top: 1px solid var(--color-border);
+}
+
+@media (max-width: 600px) {
+  .ui-modal-overlay {
+    padding: var(--space-3);
+  }
+
+  .ui-modal {
+    max-height: calc(100dvh - var(--space-6));
+  }
+
+  .ui-modal__header,
+  .ui-modal__footer {
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .ui-modal__body {
+    padding: var(--space-4);
+  }
 }
