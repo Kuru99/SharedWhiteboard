@@ -5,8 +5,8 @@ interface Board {
   id: string;
   title: string;
   visibility: 'public' | 'private';
-  created_at: string;
-  updated_at: string;
+  created_at?: string;
+  updated_at?: string | null;
 }
 
 interface BoardSelectorProps {
@@ -22,6 +22,21 @@ const getOwnerTokenKey = (boardId: string) =>
 
 const getOwnerToken = (boardId: string): string =>
   localStorage.getItem(getOwnerTokenKey(boardId)) || '';
+
+const formatUpdatedAt = (value: unknown): string => {
+  if (typeof value !== 'string' || value.trim() === '') return '更新日時不明';
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '更新日時不明';
+
+  return new Intl.DateTimeFormat('ja-JP', {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+};
 
 const BoardSelector: React.FC<BoardSelectorProps> = ({
   selectedBoardId,
@@ -97,7 +112,7 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
           ...data.board,
           visibility: data.board.visibility || 'public',
         };
-        setBoards([...boards, newBoard]);
+        setBoards((currentBoards) => [...currentBoards, newBoard]);
         setNewBoardTitle('');
         setShowCreateForm(false);
 
@@ -129,52 +144,43 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
     }
   };
 
-const handleDeleteBoard = async (boardId: string) => {
-  if (!confirm('このボードを削除してもよろしいですか？')) return;
+  const handleDeleteBoard = async (boardId: string) => {
+    if (!confirm('このボードを削除してもよろしいですか？')) return;
 
-  try {
-    const apiHost = getApiHost();
-    const response = await fetch(`${apiHost}/api/boards/delete`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        boardId,
-        owner_token: getOwnerToken(boardId),
-      }),
-    });
+    try {
+      const apiHost = getApiHost();
+      const response = await fetch(`${apiHost}/api/boards/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          boardId,
+          owner_token: getOwnerToken(boardId),
+        }),
+      });
 
-    if (response.ok) {
-      // 削除したボードを一覧から取り除く
-      setBoards(boards.filter((b) => b.id !== boardId));
+      if (response.ok) {
+        const remainingBoards = boards.filter((board) => board.id !== boardId);
+        setBoards(remainingBoards);
 
-      // 削除したボードが現在選択中の場合
-      if (selectedBoardId === boardId) {
-        // ほかにボードが残っているか確認する
-        const nextBoard = boards.find((b) => b.id !== boardId);
-
-        if (nextBoard) {
-          // ほかのボードがあれば、そのボードへ切り替える
-          onBoardSelect(
-            nextBoard.id,
-            nextBoard.visibility,
-            nextBoard.title
-          );
-        } else {
-          // 最後のボードを削除したらホーム画面へ戻る
-          onBoardSelect('');
+        if (selectedBoardId === boardId) {
+          const nextBoard = remainingBoards[0];
+          if (nextBoard) {
+            onBoardSelect(nextBoard.id, nextBoard.visibility, nextBoard.title);
+          } else {
+            onBoardSelect('');
+          }
         }
+      } else {
+        const errorText = await response.text();
+        alert(
+          `ボード削除に失敗しました。あなたはこのボードの作成者ではありません。 (${response.status}: ${errorText})`
+        );
       }
-    } else {
-      const errorText = await response.text();
-      alert(
-        `ボード削除に失敗しました。あなたはこのボードの作成者ではありません。 (${response.status}: ${errorText})`
-      );
+    } catch (error) {
+      console.error('Failed to delete board:', error);
+      alert('ボード削除に失敗しました');
     }
-  } catch (error) {
-    console.error('Failed to delete board:', error);
-    alert('ボード削除に失敗しました');
-  }
-};
+  };
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text).then(() => {
@@ -269,34 +275,51 @@ const handleDeleteBoard = async (boardId: string) => {
         </div>
       )}
 
-      <div className="board-list">
+      <ul className="board-list" aria-label="ボード一覧">
         {boards.length === 0 ? (
-          <p className="no-boards">ボードがありません</p>
+          <li className="no-boards">ボードがありません</li>
         ) : (
           boards.map((board) => (
-            <div
+            <li
               key={board.id}
               className={`board-item ${selectedBoardId === board.id ? 'active' : ''}`}
-              onClick={() => onBoardSelect(board.id, board.visibility, board.title)}
             >
-              <span className="board-visibility-icon">
-                {board.visibility === 'private' ? '🔒' : '🌐'}
-              </span>
-              <span className="board-title">{board.title}</span>
               <button
+                type="button"
+                className="board-select-button"
+                onClick={() => onBoardSelect(board.id, board.visibility, board.title)}
+                aria-pressed={selectedBoardId === board.id}
+                aria-label={`${board.title}（${board.visibility === 'private' ? '非公開' : '公開'}）`}
+              >
+                <span className="board-visibility-icon" aria-hidden="true">
+                  {board.visibility === 'private' ? '🔒' : '🌐'}
+                </span>
+                <span className="board-details">
+                  <span className="board-title">{board.title}</span>
+                  <span className="board-meta">
+                    <span className="board-visibility-label">
+                      {board.visibility === 'private' ? '非公開' : '公開'}
+                    </span>
+                    <span className="board-updated-at">最終更新：{formatUpdatedAt(board.updated_at)}</span>
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
                 className="btn-delete"
                 onClick={(e) => {
                   e.stopPropagation();
                   handleDeleteBoard(board.id);
                 }}
+                aria-label={`「${board.title}」を削除`}
                 title="削除"
               >
                 ✕
               </button>
-            </div>
+            </li>
           ))
         )}
-      </div>
+      </ul>
     </div>
   );
 };
