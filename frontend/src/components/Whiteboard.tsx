@@ -33,6 +33,8 @@ type Tool = 'pencil' | 'eraser' | 'text';
 type ConnectionStatus = 'connecting' | 'syncing' | 'connected' | 'disconnected' | 'reconnecting';
 
 const colors = ['#000000', '#eb4d4b', '#6ab04c', '#22a6b3', '#be2edd', '#f0932b'];
+const MOBILE_TOOLBAR_BREAKPOINT = 600;
+const MOBILE_TOOLBAR_MARGIN = 12;
 const connectionStatusLabels: Record<ConnectionStatus, string> = {
   connecting: '接続中',
   syncing: '同期中',
@@ -124,10 +126,13 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   const [paletteVisible, setPaletteVisible] = useState(true);
   const [paletteScale, setPaletteScale] = useState(1);
   const [isMovingMode, setIsMovingMode] = useState(false);
-  // 補助設定は従来どおり初期表示し、必要に応じて折りたためる。
-  const [settingsOpen, setSettingsOpen] = useState(true);
-  const [isMobileToolbar, setIsMobileToolbar] = useState(false);
-  const mobileToolbarRef = useRef(false);
+  const [settingsOpen, setSettingsOpen] = useState(() => (
+    typeof window === 'undefined' || !window.matchMedia(`(max-width: ${MOBILE_TOOLBAR_BREAKPOINT}px)`).matches
+  ));
+  const [isMobileToolbar, setIsMobileToolbar] = useState(() => (
+    typeof window !== 'undefined' && window.matchMedia(`(max-width: ${MOBILE_TOOLBAR_BREAKPOINT}px)`).matches
+  ));
+  const mobileToolbarRef = useRef(isMobileToolbar);
   const mobilePaletteOffsetRef = useRef({ x: 0, y: 0 });
   const [mobilePaletteOffset, setMobilePaletteOffset] = useState({ x: 0, y: 0 });
   const palettePosRef = useRef<{ top: number; left: number | null }>({ top: 20, left: null });
@@ -136,16 +141,79 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   const capturedElementRef = useRef<Element | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
+  const getMobileViewportSize = () => ({
+    width: window.visualViewport?.width ?? window.innerWidth,
+    height: window.visualViewport?.height ?? window.innerHeight,
+  });
+
+  const writeMobilePaletteOffset = (offset: { x: number; y: number }) => {
+    if (!toolbarRef.current) return;
+    toolbarRef.current.style.setProperty('--toolbar-offset-x', `${offset.x}px`);
+    toolbarRef.current.style.setProperty('--toolbar-offset-y', `${offset.y}px`);
+  };
+
+  // 現在のツールバー矩形を基準に、表示領域内へオフセットを収める。
+  const clampMobilePaletteOffset = (offset: { x: number; y: number }) => {
+    const toolbar = toolbarRef.current;
+    if (!toolbar || toolbar.getClientRects().length === 0) return offset;
+
+    const currentX = parseFloat(toolbar.style.getPropertyValue('--toolbar-offset-x')) || 0;
+    const currentY = parseFloat(toolbar.style.getPropertyValue('--toolbar-offset-y')) || 0;
+    const rect = toolbar.getBoundingClientRect();
+    const baseLeft = rect.left - currentX;
+    const baseRight = rect.right - currentX;
+    const baseTop = rect.top - currentY;
+    const baseBottom = rect.bottom - currentY;
+    const viewport = getMobileViewportSize();
+
+    const minX = MOBILE_TOOLBAR_MARGIN - baseLeft;
+    const maxX = viewport.width - MOBILE_TOOLBAR_MARGIN - baseRight;
+    const minY = MOBILE_TOOLBAR_MARGIN - baseTop;
+    const maxY = viewport.height - MOBILE_TOOLBAR_MARGIN - baseBottom;
+    const clampAxis = (value: number, min: number, max: number) => (
+      min <= max ? Math.min(max, Math.max(min, value)) : (min + max) / 2
+    );
+
+    return {
+      x: clampAxis(offset.x, minX, maxX),
+      y: clampAxis(offset.y, minY, maxY),
+    };
+  };
+
   useEffect(() => {
-    const mediaQuery = window.matchMedia('(max-width: 600px)');
+    const mediaQuery = window.matchMedia(`(max-width: ${MOBILE_TOOLBAR_BREAKPOINT}px)`);
     const updateViewport = () => {
       mobileToolbarRef.current = mediaQuery.matches;
       setIsMobileToolbar(mediaQuery.matches);
+      setSettingsOpen(!mediaQuery.matches);
     };
     updateViewport();
     mediaQuery.addEventListener('change', updateViewport);
     return () => mediaQuery.removeEventListener('change', updateViewport);
   }, []);
+
+  useEffect(() => {
+    const clampAfterResize = () => {
+      if (!mobileToolbarRef.current) return;
+      window.requestAnimationFrame(() => {
+        const clamped = clampMobilePaletteOffset(mobilePaletteOffsetRef.current);
+        writeMobilePaletteOffset(clamped);
+        if (clamped.x !== mobilePaletteOffsetRef.current.x || clamped.y !== mobilePaletteOffsetRef.current.y) {
+          mobilePaletteOffsetRef.current = clamped;
+          setMobilePaletteOffset(clamped);
+        }
+        if (paletteScale > 1) setPaletteScale(1);
+      });
+    };
+
+    window.addEventListener('resize', clampAfterResize);
+    window.visualViewport?.addEventListener('resize', clampAfterResize);
+    clampAfterResize();
+    return () => {
+      window.removeEventListener('resize', clampAfterResize);
+      window.visualViewport?.removeEventListener('resize', clampAfterResize);
+    };
+  }, [isMobileToolbar, paletteScale, mobilePaletteOffset, settingsOpen]);
 
   const startPaletteDrag = (e: React.PointerEvent) => {
     const clientX = e.clientX;
@@ -200,10 +268,11 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     const dx = e.clientX - dragStartRef.current.x;
     const dy = e.clientY - dragStartRef.current.y;
     if (mobileToolbarRef.current) {
-      const nextX = (dragStartRef.current.startLeft ?? 0) + dx;
-      const nextY = Math.max(-window.innerHeight + 140, Math.min(80, (dragStartRef.current.startTop ?? 0) + dy));
-      toolbarRef.current?.style.setProperty('--toolbar-offset-x', `${nextX}px`);
-      toolbarRef.current?.style.setProperty('--toolbar-offset-y', `${nextY}px`);
+      const nextOffset = clampMobilePaletteOffset({
+        x: (dragStartRef.current.startLeft ?? 0) + dx,
+        y: (dragStartRef.current.startTop ?? 0) + dy,
+      });
+      writeMobilePaletteOffset(nextOffset);
       return;
     }
     const newLeft = (dragStartRef.current.startLeft ?? window.innerWidth / 2) + dx;
@@ -231,7 +300,9 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         offsetX += e.clientX - dragStart.x;
         offsetY += e.clientY - dragStart.y;
       }
-      mobilePaletteOffsetRef.current = { x: offsetX, y: offsetY };
+      const clampedOffset = clampMobilePaletteOffset({ x: offsetX, y: offsetY });
+      mobilePaletteOffsetRef.current = clampedOffset;
+      writeMobilePaletteOffset(clampedOffset);
       setMobilePaletteOffset(mobilePaletteOffsetRef.current);
       try {
         if (capturedElementRef.current && dragStart.pointerId !== undefined && (capturedElementRef.current as any).releasePointerCapture) {
@@ -1068,6 +1139,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
               className="palette-toggle"
               onClick={() => { setPaletteVisible(true); savePaletteSettings(); }}
               title="ツールを表示"
+              aria-label="ツールバーを表示"
             >
               表示
             </button>
@@ -1184,7 +1256,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
               <div className="tool-group settings-group zoom-controls" aria-label="ツールバーサイズ">
                 <button className="scale-btn" onClick={() => setPaletteScale((s) => Math.max(0.6, s - 0.1))} title="ツールバーを小さく" aria-label="ツールバーを縮小">−</button>
                 <span className="scale-value">{Math.round(paletteScale * 100)}%</span>
-                <button className="scale-btn" onClick={() => setPaletteScale((s) => Math.min(1.6, s + 0.1))} title="ツールバーを大きく" aria-label="ツールバーを拡大">＋</button>
+                <button className="scale-btn" onClick={() => setPaletteScale((s) => Math.min(isMobileToolbar ? 1 : 1.6, s + 0.1))} title="ツールバーを大きく" aria-label="ツールバーを拡大">＋</button>
               </div>
 
               <button className="action-btn reset-btn" onClick={() => setPanOffset({ x: 0, y: 0 })} title="キャンバス位置をリセット" aria-label="キャンバス位置をリセット">
