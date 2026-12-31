@@ -452,6 +452,173 @@ func TestUndoMigratesLegacyHistory(t *testing.T) {
 	}
 }
 
+// TestUndoMixedLegacyAndNewHistory は旧形式文字列と新形式オブジェクトが混在する履歴の移行・Undo・stale除去を確認する。
+func TestUndoMixedLegacyAndNewHistory(t *testing.T) {
+	setupTestRedis(t)
+
+	t.Run("混在履歴の移行とUndoが正しい", func(t *testing.T) {
+		const (
+			boardID = "storage-undo-mixed-legacy"
+			guestID = "guest-mixed"
+		)
+		seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPublic})
+		stateKey := fmt.Sprintf(boardStateKey, boardID)
+		historyKey := fmt.Sprintf(boardUndoHistoryKey, boardID, "0")
+
+		if err := rdb.RPush(ctx, stateKey,
+			`{"type":"text","id":"legacy-first","undoOwner":"guest-mixed"}`,
+			`{"type":"draw_step","id":"new-op","undoId":"new-op-id","undoOwner":"guest-mixed"}`,
+		).Err(); err != nil {
+			t.Fatalf("混在テストのボード状態作成に失敗: %v", err)
+		}
+		if err := rdb.HSet(ctx, historyKey, guestID,
+			`["legacy-first","stale-legacy",{"id":"new-op","undoId":"new-op-id"}]`,
+		).Err(); err != nil {
+			t.Fatalf("混在テストのUndo履歴作成に失敗: %v", err)
+		}
+
+		// 描画追加時に旧形式文字列は新形式へ移行され、staleな旧形式文字列は除去される。
+		if updated, _ := updateBoardState(boardID, guestID, []byte(`{"type":"text","id":"added-after-mix","undoId":"added-op"}`)); !updated {
+			t.Fatal("混在履歴での新規テキスト追加に失敗")
+		}
+		rawHistory, err := rdb.HGet(ctx, historyKey, guestID).Result()
+		if err != nil {
+			t.Fatalf("移行後Undo履歴の取得に失敗: %v", err)
+		}
+		var migrated []struct {
+			ID     string `json:"id"`
+			UndoID string `json:"undoId"`
+		}
+		if err := json.Unmarshal([]byte(rawHistory), &migrated); err != nil {
+			t.Fatalf("移行後Undo履歴が新形式オブジェクト配列ではない: raw=%q err=%v", rawHistory, err)
+		}
+		if len(migrated) != 3 ||
+			migrated[0].ID != "legacy-first" || migrated[0].UndoID != "legacy-first" ||
+			migrated[1].ID != "new-op" || migrated[1].UndoID != "new-op-id" ||
+			migrated[2].ID != "added-after-mix" || migrated[2].UndoID != "added-op" {
+			t.Fatalf("移行後Undo履歴の内容が不正: %+v", migrated)
+		}
+
+		// LIFO順で全3操作をUndoできることを確認する。
+		for _, wantID := range []string{"added-after-mix", "new-op", "legacy-first"} {
+			updated, gotID := updateBoardState(boardID, guestID, []byte(`{"type":"undo"}`))
+			if !updated || gotID != wantID {
+				t.Fatalf("混在履歴Undo = (%t, %q), want (true, %q)", updated, gotID, wantID)
+			}
+		}
+		if length, err := rdb.LLen(ctx, stateKey).Result(); err != nil || length != 0 {
+			t.Fatalf("全Undo後のボード状態数=%d, err=%v; want 0", length, err)
+		}
+	})
+
+	t.Run("staleな旧形式List履歴のみの場合に安全に処理する", func(t *testing.T) {
+		const (
+			boardID = "storage-undo-stale-legacy-list"
+			guestID = "guest-stale-legacy"
+		)
+		seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPublic})
+		legacyHistoryKey := fmt.Sprintf(boardUndoLegacyHistoryKey, boardID, "0", guestID)
+		historyKey := fmt.Sprintf(boardUndoHistoryKey, boardID, "0")
+		if err := rdb.RPush(ctx, legacyHistoryKey, "missing-legacy-op").Err(); err != nil {
+			t.Fatalf("stale旧形式履歴作成に失敗: %v", err)
+		}
+		if err := rdb.SAdd(ctx, fmt.Sprintf(boardUndoIndexKey, boardID), legacyHistoryKey).Err(); err != nil {
+			t.Fatalf("stale旧形式履歴キー登録に失敗: %v", err)
+		}
+
+		if updated, id := updateBoardState(boardID, guestID, []byte(`{"type":"undo"}`)); updated || id != "" {
+			t.Fatalf("stale旧形式履歴のUndo = (%t, %q), want (false, empty)", updated, id)
+		}
+		if exists, err := rdb.Exists(ctx, legacyHistoryKey).Result(); err != nil || exists != 0 {
+			t.Fatalf("stale旧形式履歴キーが残っている: exists=%d, err=%v", exists, err)
+		}
+		if exists, err := rdb.HExists(ctx, historyKey, guestID).Result(); err != nil || exists {
+			t.Fatalf("stale旧形式履歴のHashフィールドが残っている: exists=%t, err=%v", exists, err)
+		}
+	})
+}
+
+// TestUndoWithLargeBoardHistoryPreservesOrderAndLimit は大量描画履歴下でもUndoが正しく対象操作のみ削除し、他操作の順序と上限50件を維持することを確認する。
+func TestUndoWithLargeBoardHistoryPreservesOrderAndLimit(t *testing.T) {
+	setupTestRedis(t)
+
+	const (
+		boardID     = "storage-undo-large-history"
+		guestTarget = "guest-large-target"
+		guestOther  = "guest-large-other"
+		otherCount  = 2500
+	)
+	seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPublic})
+	stateKey := fmt.Sprintf(boardStateKey, boardID)
+
+	expectedOther := make([]string, 0, otherCount)
+	for i := 0; i < otherCount; i++ {
+		msg := fmt.Sprintf(`{"type":"draw_step","id":"other-%d","undoId":"other-%d","undoOwner":%q}`, i, i, guestOther)
+		expectedOther = append(expectedOther, msg)
+	}
+	const chunkSize = 250
+	for start := 0; start < len(expectedOther); start += chunkSize {
+		end := start + chunkSize
+		if end > len(expectedOther) {
+			end = len(expectedOther)
+		}
+		values := make([]interface{}, 0, end-start)
+		for _, msg := range expectedOther[start:end] {
+			values = append(values, msg)
+		}
+		if err := rdb.RPush(ctx, stateKey, values...).Err(); err != nil {
+			t.Fatalf("大量テスト履歴の投入に失敗: %v", err)
+		}
+	}
+
+	// 上限50件を超える操作を追加し、最後に複数stepストロークを追加する。
+	for i := 0; i < 55; i++ {
+		msg := fmt.Sprintf(`{"type":"text","id":"target-%d","undoId":"target-%d"}`, i, i)
+		if updated, _ := updateBoardState(boardID, guestTarget, []byte(msg)); !updated {
+			t.Fatalf("対象Guestの操作%d追加に失敗", i)
+		}
+	}
+	for step := 1; step <= 3; step++ {
+		msg := fmt.Sprintf(`{"type":"draw_step","id":"multi-step","undoId":"multi-op","step":%d}`, step)
+		if updated, _ := updateBoardState(boardID, guestTarget, []byte(msg)); !updated {
+			t.Fatalf("複数stepストロークstep=%dの追加に失敗", step)
+		}
+	}
+
+	historyKey := fmt.Sprintf(boardUndoHistoryKey, boardID, "0")
+	historyJSON, err := rdb.HGet(ctx, historyKey, guestTarget).Result()
+	if err != nil {
+		t.Fatalf("大量履歴下のUndo履歴取得に失敗: %v", err)
+	}
+	var history []struct {
+		ID     string `json:"id"`
+		UndoID string `json:"undoId"`
+	}
+	if err := json.Unmarshal([]byte(historyJSON), &history); err != nil {
+		t.Fatalf("Undo履歴JSON解析に失敗: %v", err)
+	}
+	if len(history) != 50 {
+		t.Fatalf("大量履歴下のUndo履歴件数 = %d, want 50", len(history))
+	}
+
+	// 複数stepストロークが1回のUndoで全step削除されることを確認する。
+	if updated, id := updateBoardState(boardID, guestTarget, []byte(`{"type":"undo"}`)); !updated || id != "multi-step" {
+		t.Fatalf("大量履歴下の複数step Undo = (%t, %q), want (true, multi-step)", updated, id)
+	}
+	states, err := rdb.LRange(ctx, stateKey, 0, -1).Result()
+	if err != nil {
+		t.Fatalf("Undo後の大量履歴取得に失敗: %v", err)
+	}
+	if len(states) != otherCount+55 {
+		t.Fatalf("Undo後の履歴件数 = %d, want %d", len(states), otherCount+55)
+	}
+	for i := 0; i < otherCount; i++ {
+		if states[i] != expectedOther[i] {
+			t.Fatalf("他Guestの履歴 index=%d が変化した: got=%s want=%s", i, states[i], expectedOther[i])
+		}
+	}
+}
+
 // TestUndoSkipsStaleHistoryEntries は存在しない操作履歴を飛ばし、他ユーザーの履歴を維持する。
 func TestUndoSkipsStaleHistoryEntries(t *testing.T) {
 	setupTestRedis(t)

@@ -480,23 +480,51 @@ if messageType == 'draw_step' or messageType == 'text' then
 		end
 	end
 	history = history or {}
-	local messages = redis.call('LRANGE', KEYS[2], 0, -1)
-	for index, entry in ipairs(history) do
+	local neededLegacy = nil
+	local neededLegacyCount = 0
+	for _, entry in ipairs(history) do
 		if type(entry) == 'string' then
-			for messageIndex = #messages, 1, -1 do
-				local ok, existing = pcall(cjson.decode, messages[messageIndex])
-				if ok and type(existing) == 'table' and existing.undoOwner == owner then
-					local existingOperationID = existing.undoId
-					if type(existingOperationID) ~= 'string' or existingOperationID == '' then
-						existingOperationID = existing.id
-					end
-					if existingOperationID == entry then
-						history[index] = {id = existing.id, undoId = existingOperationID}
+			if not neededLegacy then
+				neededLegacy = {}
+			end
+			if not neededLegacy[entry] then
+				neededLegacy[entry] = true
+				neededLegacyCount = neededLegacyCount + 1
+			end
+		end
+	end
+	if neededLegacyCount > 0 then
+		local messages = redis.call('LRANGE', KEYS[2], 0, -1)
+		local resolvedLegacy = {}
+		local remaining = neededLegacyCount
+		for messageIndex = #messages, 1, -1 do
+			local ok, existing = pcall(cjson.decode, messages[messageIndex])
+			if ok and type(existing) == 'table' and existing.undoOwner == owner and type(existing.id) == 'string' then
+				local existingOperationID = existing.undoId
+				if type(existingOperationID) ~= 'string' or existingOperationID == '' then
+					existingOperationID = existing.id
+				end
+				if neededLegacy[existingOperationID] and not resolvedLegacy[existingOperationID] then
+					resolvedLegacy[existingOperationID] = {id = existing.id, undoId = existingOperationID}
+					remaining = remaining - 1
+					if remaining == 0 then
 						break
 					end
 				end
 			end
 		end
+		local migratedHistory = {}
+		for _, entry in ipairs(history) do
+			if type(entry) == 'string' then
+				local resolved = resolvedLegacy[entry]
+				if resolved then
+					table.insert(migratedHistory, resolved)
+				end
+			else
+				table.insert(migratedHistory, entry)
+			end
+		end
+		history = migratedHistory
 	end
 	local alreadyRegistered = false
 	for _, existing in ipairs(history) do
@@ -558,20 +586,66 @@ else
 	redis.call('SREM', KEYS[4], legacyUndoKey)
 end
 
-local messages = redis.call('LRANGE', KEYS[2], 0, -1)
-for index, entry in ipairs(history) do
+local neededLegacyOps = nil
+local hasLegacyOps = false
+local neededPairs = {}
+for _, entry in ipairs(history) do
 	if type(entry) == 'string' then
-		for messageIndex = #messages, 1, -1 do
-			local ok, data = pcall(cjson.decode, messages[messageIndex])
-			if ok and type(data) == 'table' and data.undoOwner == guestID then
-				local operationID = data.undoId
-				if type(operationID) ~= 'string' or operationID == '' then
-					operationID = data.id
+		if not neededLegacyOps then
+			neededLegacyOps = {}
+		end
+		neededLegacyOps[entry] = true
+		hasLegacyOps = true
+	elseif type(entry) == 'table' and type(entry.id) == 'string' and type(entry.undoId) == 'string' then
+		local byID = neededPairs[entry.undoId]
+		if not byID then
+			byID = {}
+			neededPairs[entry.undoId] = byID
+		end
+		byID[entry.id] = true
+	end
+end
+
+local messages = redis.call('LRANGE', KEYS[2], 0, -1)
+local latestByLegacyOp = {}
+local matchingIndices = {}
+for messageIndex, raw in ipairs(messages) do
+	local ok, data = pcall(cjson.decode, raw)
+	if ok and type(data) == 'table' and data.undoOwner == guestID and type(data.id) == 'string' then
+		local messageOperationID = data.undoId
+		if type(messageOperationID) ~= 'string' or messageOperationID == '' then
+			messageOperationID = data.id
+		end
+		if type(messageOperationID) == 'string' then
+			local isLegacyTarget = hasLegacyOps and neededLegacyOps[messageOperationID]
+			local pairIDs = neededPairs[messageOperationID]
+			local isPairTarget = pairIDs and pairIDs[data.id]
+			if isLegacyTarget or isPairTarget then
+				if isLegacyTarget then
+					latestByLegacyOp[messageOperationID] = {id = data.id, undoId = messageOperationID}
 				end
-				if operationID == entry then
-					history[index] = {id = data.id, undoId = operationID}
-					break
+				local byID = matchingIndices[messageOperationID]
+				if not byID then
+					byID = {}
+					matchingIndices[messageOperationID] = byID
 				end
+				local indices = byID[data.id]
+				if not indices then
+					indices = {}
+					byID[data.id] = indices
+				end
+				table.insert(indices, messageIndex)
+			end
+		end
+	end
+end
+
+if hasLegacyOps then
+	for index, entry in ipairs(history) do
+		if type(entry) == 'string' then
+			local resolved = latestByLegacyOp[entry]
+			if resolved then
+				history[index] = resolved
 			end
 		end
 	end
@@ -579,6 +653,7 @@ end
 
 local selectedID = nil
 local selectedOperationID = nil
+local selectedIndices = nil
 local initialLength = #history
 for attempt = 1, initialLength do
 	local operation = table.remove(history)
@@ -589,24 +664,24 @@ for attempt = 1, initialLength do
 		operationID = operation.undoId
 	end
 	if type(id) == 'string' and type(operationID) == 'string' then
-		local found = false
-		for _, message in ipairs(messages) do
-			local ok, data = pcall(cjson.decode, message)
-			if ok and type(data) == 'table' and data.undoOwner == guestID then
-				local messageOperationID = data.undoId
-				if type(messageOperationID) ~= 'string' or messageOperationID == '' then
-					messageOperationID = data.id
-				end
-				if data.id == id and messageOperationID == operationID then
-					redis.call('LREM', KEYS[2], 0, message)
-					found = true
-				end
-			end
-		end
-		if found then
+		local byID = matchingIndices[operationID]
+		local indices = byID and byID[id]
+		if indices and #indices > 0 then
 			selectedID = id
 			selectedOperationID = operationID
+			selectedIndices = indices
 			break
+		end
+	end
+end
+
+if selectedIndices then
+	local removed = {}
+	for _, messageIndex in ipairs(selectedIndices) do
+		local raw = messages[messageIndex]
+		if not removed[raw] then
+			redis.call('LREM', KEYS[2], 0, raw)
+			removed[raw] = true
 		end
 	end
 end
