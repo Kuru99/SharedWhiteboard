@@ -6,7 +6,9 @@ const VIEWPORTS = [
   { width: 900, height: 900, label: 'tablet-wide' },
   { width: 768, height: 900, label: 'tablet' },
   { width: 640, height: 900, label: 'tablet-narrow' },
+  { width: 600, height: 900, label: 'mobile-wide' },
   { width: 375, height: 900, label: 'mobile' },
+  { width: 320, height: 900, label: 'mobile-narrow' },
 ] as const;
 
 const SIDEBAR_LABEL = 'ホワイトボード一覧の表示切替';
@@ -102,6 +104,8 @@ async function expectHeaderLayout(page: Page): Promise<void> {
   const header = page.getByRole('banner');
   await expect(header).toBeVisible();
   await expectWithinViewport(page, header);
+  const headerBox = await header.boundingBox();
+  expect(headerBox).not.toBeNull();
 
   const headerElements = await header.locator('.header-left > *, .header-actions > *:visible').evaluateAll((elements) =>
     elements.map((element) => {
@@ -109,6 +113,21 @@ async function expectHeaderLayout(page: Page): Promise<void> {
       return { x: box.x, y: box.y, width: box.width, height: box.height };
     }),
   );
+  if (headerBox) {
+    for (let index = 0; index < headerElements.length; index += 1) {
+      const elementBox = headerElements[index];
+      expect(elementBox.x, `header element ${index} should stay inside header left`).toBeGreaterThanOrEqual(headerBox.x - 1);
+      expect(elementBox.y, `header element ${index} should stay inside header top`).toBeGreaterThanOrEqual(headerBox.y - 1);
+      expect(
+        elementBox.x + elementBox.width,
+        `header element ${index} should stay inside header right`,
+      ).toBeLessThanOrEqual(headerBox.x + headerBox.width + 1);
+      expect(
+        elementBox.y + elementBox.height,
+        `header element ${index} should stay inside header bottom`,
+      ).toBeLessThanOrEqual(headerBox.y + headerBox.height + 1);
+    }
+  }
   for (let firstIndex = 0; firstIndex < headerElements.length; firstIndex += 1) {
     for (let secondIndex = firstIndex + 1; secondIndex < headerElements.length; secondIndex += 1) {
       expect(
@@ -120,6 +139,7 @@ async function expectHeaderLayout(page: Page): Promise<void> {
 
   for (const button of await header.locator('button:visible').all()) {
     await expectWithinViewport(page, button);
+    await expect(button).toBeEnabled();
   }
   await expect(header.locator('.status-indicator')).toHaveCount(0);
   await expect(header.getByText('Live', { exact: true })).toHaveCount(0);
