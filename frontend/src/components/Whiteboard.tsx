@@ -149,16 +149,35 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   const mobileToolbarRef = useRef(isMobileToolbar);
   const mobilePaletteOffsetRef = useRef({ x: 0, y: 0 });
   const [mobilePaletteOffset, setMobilePaletteOffset] = useState({ x: 0, y: 0 });
-  const palettePosRef = useRef<{ top: number; left: number | null }>({ top: 20, left: null });
+  // Desktop position is stored from the viewport's bottom edge so a resize does
+  // not move a user-placed toolbar relative to the bottom action area.
+  const palettePosRef = useRef<{ bottom: number; left: number | null }>({ bottom: 16, left: null });
+  const [, setPalettePositionVersion] = useState(0);
   const isDraggingRef = useRef(false);
   const dragStartRef = useRef<{ x: number; y: number; startLeft: number | null; startTop: number; pointerId?: number } | null>(null);
   const capturedElementRef = useRef<Element | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const settingsPanelRef = useRef<HTMLDivElement>(null);
 
   const getMobileViewportSize = () => ({
     width: window.visualViewport?.width ?? window.innerWidth,
     height: window.visualViewport?.height ?? window.innerHeight,
   });
+
+  const clampDesktopPalettePosition = (position: { bottom: number; left: number | null }) => {
+    const toolbar = toolbarRef.current;
+    if (!toolbar || toolbar.getClientRects().length === 0) return position;
+
+    const rect = toolbar.getBoundingClientRect();
+    const viewport = getMobileViewportSize();
+    const maxLeft = Math.max(MOBILE_TOOLBAR_MARGIN, viewport.width - MOBILE_TOOLBAR_MARGIN - rect.width);
+    const maxBottom = Math.max(MOBILE_TOOLBAR_MARGIN, viewport.height - MOBILE_TOOLBAR_MARGIN - rect.height);
+    const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+    return {
+      left: position.left === null ? null : clamp(position.left, MOBILE_TOOLBAR_MARGIN, maxLeft),
+      bottom: clamp(position.bottom, MOBILE_TOOLBAR_MARGIN, maxBottom),
+    };
+  };
 
   const writeMobilePaletteOffset = (offset: { x: number; y: number }) => {
     if (!toolbarRef.current) return;
@@ -208,15 +227,34 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
 
   useEffect(() => {
     const clampAfterResize = () => {
-      if (!mobileToolbarRef.current) return;
       window.requestAnimationFrame(() => {
-        const clamped = clampMobilePaletteOffset(mobilePaletteOffsetRef.current);
-        writeMobilePaletteOffset(clamped);
-        if (clamped.x !== mobilePaletteOffsetRef.current.x || clamped.y !== mobilePaletteOffsetRef.current.y) {
-          mobilePaletteOffsetRef.current = clamped;
-          setMobilePaletteOffset(clamped);
+        if (mobileToolbarRef.current) {
+          const clamped = clampMobilePaletteOffset(mobilePaletteOffsetRef.current);
+          writeMobilePaletteOffset(clamped);
+          if (clamped.x !== mobilePaletteOffsetRef.current.x || clamped.y !== mobilePaletteOffsetRef.current.y) {
+            mobilePaletteOffsetRef.current = clamped;
+            setMobilePaletteOffset(clamped);
+          }
+          if (paletteScale > 1) setPaletteScale(1);
+          return;
         }
-        if (paletteScale > 1) setPaletteScale(1);
+
+        const toolbar = toolbarRef.current;
+        if (toolbar && paletteScale > 0) {
+          const viewport = getMobileViewportSize();
+          const unscaledWidth = toolbar.getBoundingClientRect().width / paletteScale;
+          const maxScale = Math.min(1.6, (viewport.width - MOBILE_TOOLBAR_MARGIN * 2) / unscaledWidth);
+          if (Number.isFinite(maxScale) && paletteScale > maxScale) {
+            setPaletteScale(Math.max(0.6, maxScale));
+            return;
+          }
+        }
+
+        const clamped = clampDesktopPalettePosition(palettePosRef.current);
+        if (clamped.bottom !== palettePosRef.current.bottom || clamped.left !== palettePosRef.current.left) {
+          palettePosRef.current = clamped;
+          setPalettePositionVersion((version) => version + 1);
+        }
       });
     };
 
@@ -229,16 +267,38 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     };
   }, [isMobileToolbar, paletteScale, mobilePaletteOffset, settingsOpen]);
 
+  useEffect(() => {
+    window.requestAnimationFrame(() => {
+      const panel = settingsPanelRef.current;
+      const toolbar = toolbarRef.current;
+      if (!panel || !toolbar || panel.getClientRects().length === 0) return;
+      const rect = panel.getBoundingClientRect();
+      const viewportWidth = getMobileViewportSize().width;
+      const shift = rect.left < MOBILE_TOOLBAR_MARGIN
+        ? MOBILE_TOOLBAR_MARGIN - rect.left
+        : rect.right > viewportWidth - MOBILE_TOOLBAR_MARGIN
+          ? viewportWidth - MOBILE_TOOLBAR_MARGIN - rect.right
+          : 0;
+      toolbar.style.setProperty('--settings-offset-x', `${shift}px`);
+    });
+  }, [isMobileToolbar, paletteScale, mobilePaletteOffset, settingsOpen]);
+
   const startPaletteDrag = (e: React.PointerEvent) => {
     const clientX = e.clientX;
     const clientY = e.clientY;
     isDraggingRef.current = true;
     const isMobile = mobileToolbarRef.current;
+    const toolbarRect = toolbarRef.current?.getBoundingClientRect();
+    const viewport = getMobileViewportSize();
     dragStartRef.current = {
       x: clientX,
       y: clientY,
-      startLeft: isMobile ? mobilePaletteOffsetRef.current.x : palettePosRef.current.left,
-      startTop: isMobile ? mobilePaletteOffsetRef.current.y : palettePosRef.current.top,
+      startLeft: isMobile
+        ? mobilePaletteOffsetRef.current.x
+        : (toolbarRect?.left ?? viewport.width / 2),
+      startTop: isMobile
+        ? mobilePaletteOffsetRef.current.y
+        : (toolbarRect ? viewport.height - toolbarRect.bottom : palettePosRef.current.bottom),
       pointerId: e.pointerId,
     };
     try {
@@ -290,11 +350,14 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
       return;
     }
     const newLeft = (dragStartRef.current.startLeft ?? window.innerWidth / 2) + dx;
-    const newTop = Math.max(0, dragStartRef.current.startTop + dy);
+    const newBottom = Math.max(MOBILE_TOOLBAR_MARGIN, dragStartRef.current.startTop - dy);
     // Reactの再レンダリングを回避するため、DOMを直接操作して追従させる
     if (toolbarRef.current) {
       toolbarRef.current.style.left = `${newLeft}px`;
-      toolbarRef.current.style.top = `${newTop}px`;
+      toolbarRef.current.style.top = 'auto';
+      toolbarRef.current.style.bottom = `${newBottom}px`;
+      toolbarRef.current.style.transform = `scale(${paletteScale})`;
+      toolbarRef.current.style.transformOrigin = 'left bottom';
     }
   };
 
@@ -332,22 +395,22 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     }
     // compute final position
     let finalLeft: number | null = palettePosRef.current.left;
-    let finalTop: number = palettePosRef.current.top;
+    let finalBottom: number = palettePosRef.current.bottom;
     
     if (toolbarRef.current) {
       const pl = parseFloat(toolbarRef.current.style.left || '0');
-      const pt = parseFloat(toolbarRef.current.style.top || '0');
+      const pb = parseFloat(toolbarRef.current.style.bottom || '0');
       finalLeft = isNaN(pl) ? finalLeft : pl;
-      finalTop = isNaN(pt) ? finalTop : pt;
-    } else if (e && dragStartRef.current) {
-      const dx = e.clientX - dragStartRef.current.x;
-      const dy = e.clientY - dragStartRef.current.y;
-      finalLeft = (dragStartRef.current.startLeft ?? window.innerWidth / 2) + dx;
-      finalTop = Math.max(0, dragStartRef.current.startTop + dy);
+      finalBottom = isNaN(pb) ? finalBottom : pb;
+    } else if (e && dragStart) {
+      const dx = e.clientX - dragStart.x;
+      const dy = e.clientY - dragStart.y;
+      finalLeft = (dragStart.startLeft ?? window.innerWidth / 2) + dx;
+      finalBottom = Math.max(MOBILE_TOOLBAR_MARGIN, dragStart.startTop - dy);
     }
 
     // commit position
-    palettePosRef.current = { top: finalTop, left: finalLeft };
+    palettePosRef.current = clampDesktopPalettePosition({ bottom: finalBottom, left: finalLeft });
 
     // release pointer capture if we captured it
     try {
@@ -363,7 +426,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     dragStartRef.current = null;
 
     // force update and persist
-    setPaletteScale((s) => s);
+    setPalettePositionVersion((version) => version + 1);
     savePaletteSettings();
   };
 
@@ -402,7 +465,17 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         const d = JSON.parse(raw);
         if (typeof d.visible === 'boolean') setPaletteVisible(d.visible);
         if (typeof d.scale === 'number') setPaletteScale(d.scale);
-        if (d.pos && typeof d.pos.top === 'number') palettePosRef.current = { top: d.pos.top, left: d.pos.left ?? null };
+        if (d.pos && typeof d.pos.bottom === 'number') {
+          palettePosRef.current = { bottom: d.pos.bottom, left: d.pos.left ?? null };
+        } else if (d.pos && typeof d.pos.top === 'number') {
+          // Migrate the former top-based desktop position once, preserving the
+          // user's visible location as closely as the current toolbar height allows.
+          const toolbarHeight = toolbarRef.current?.getBoundingClientRect().height ?? 64;
+          palettePosRef.current = {
+            bottom: Math.max(MOBILE_TOOLBAR_MARGIN, window.innerHeight - d.pos.top - toolbarHeight),
+            left: d.pos.left ?? null,
+          };
+        }
         if (d.mobileOffset && typeof d.mobileOffset.x === 'number' && typeof d.mobileOffset.y === 'number') {
           mobilePaletteOffsetRef.current = { x: d.mobileOffset.x, y: d.mobileOffset.y };
           setMobilePaletteOffset(mobilePaletteOffsetRef.current);
@@ -1276,16 +1349,21 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
                 style.top = 'auto';
                 style.bottom = 'max(8px, env(safe-area-inset-bottom))';
                 style.transform = `translate(calc(-50% + var(--toolbar-offset-x, ${mobilePaletteOffset.x}px)), var(--toolbar-offset-y, ${mobilePaletteOffset.y}px)) scale(${paletteScale})`;
+                style.transformOrigin = 'center bottom';
                 (style as React.CSSProperties & Record<string, string>)['--toolbar-offset-x'] = `${mobilePaletteOffset.x}px`;
                 (style as React.CSSProperties & Record<string, string>)['--toolbar-offset-y'] = `${mobilePaletteOffset.y}px`;
               } else if (pos.left === null) {
                 style.left = '50%';
+                style.top = 'auto';
+                style.bottom = `${pos.bottom}px`;
                 style.transform = `translateX(-50%) scale(${paletteScale})`;
-                style.top = typeof pos.top === 'number' ? `${pos.top}px` : (pos.top as any);
+                style.transformOrigin = 'center bottom';
               } else {
                 style.left = typeof pos.left === 'number' ? `${pos.left}px` : (pos.left as any);
-                style.top = typeof pos.top === 'number' ? `${pos.top}px` : (pos.top as any);
-                style.transform = `translate(0,0) scale(${paletteScale})`;
+                style.top = 'auto';
+                style.bottom = `${pos.bottom}px`;
+                style.transform = `scale(${paletteScale})`;
+                style.transformOrigin = 'left bottom';
               }
               // make toolbar appear above header/other UI
               style.zIndex = 2000;
@@ -1351,7 +1429,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
               </div>
             </div>
 
-            <div className="toolbar-settings" aria-label="描画設定">
+            <div ref={settingsPanelRef} className="toolbar-settings" aria-label="描画設定">
               {tool !== 'eraser' && (
                 <div className="tool-group settings-group" aria-label="色">
                   <span className="settings-label">色</span>
@@ -1720,6 +1798,79 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
           .palette-toggle {
             right: 8px;
             top: 8px;
+          }
+        }
+
+        /* The primary toolbar is always a single bottom-docked row. Settings
+           live outside its flow so opening them never changes the row height. */
+        .toolbar {
+          position: fixed;
+          top: auto;
+          bottom: max(16px, env(safe-area-inset-bottom));
+          display: block;
+          width: min(max-content, calc(100vw - 16px));
+          max-width: calc(100vw - 16px);
+          padding: 8px 12px;
+          transform-origin: center bottom;
+        }
+        .toolbar-primary {
+          display: flex;
+          width: max-content;
+          max-width: 100%;
+          flex-wrap: nowrap;
+          overflow-x: auto;
+          scrollbar-width: none;
+        }
+        .toolbar-primary::-webkit-scrollbar,
+        .toolbar-settings::-webkit-scrollbar { display: none; }
+        .toolbar-primary > *,
+        .toolbar-settings > * {
+          flex: 0 0 auto;
+        }
+        .toolbar-settings {
+          position: absolute;
+          left: 50%;
+          bottom: calc(100% + 8px);
+          display: flex;
+          width: max-content;
+          max-width: calc(100vw - 16px);
+          overflow-x: auto;
+          flex-wrap: nowrap;
+          padding: 6px;
+          border: 1px solid var(--color-border);
+          border-radius: var(--radius-md);
+          background: rgb(255 255 255 / 96%);
+          box-shadow: var(--shadow-md);
+          transform: translateX(calc(-50% + var(--settings-offset-x, 0px)));
+          scrollbar-width: none;
+        }
+        .toolbar[data-settings-open="false"] .toolbar-settings { display: none; }
+        .settings-group { flex: 0 0 auto; }
+        .palette-toggle {
+          position: fixed;
+          top: auto;
+          right: auto;
+          left: 50%;
+          bottom: max(16px, env(safe-area-inset-bottom));
+          transform: translateX(-50%);
+        }
+
+        @media (max-width: 600px) {
+          .toolbar {
+            width: calc(100vw - 16px);
+            max-width: calc(100vw - 16px);
+            bottom: max(8px, env(safe-area-inset-bottom));
+            padding: 8px;
+          }
+          .toolbar-primary {
+            width: 100%;
+            justify-content: flex-start;
+          }
+          .toolbar-settings {
+            max-width: calc(100vw - 16px);
+          }
+          .palette-toggle {
+            bottom: max(8px, env(safe-area-inset-bottom));
           }
         }
       `}</style>

@@ -26,15 +26,39 @@ async function expectToolbarWithinViewport(page: import('@playwright/test').Page
   return;
 }
 
+async function expectToolbarBottomCentered(page: import('@playwright/test').Page): Promise<void> {
+  const metrics = await page.locator('.toolbar').evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return {
+      center: rect.left + rect.width / 2,
+      viewportCenter: window.innerWidth / 2,
+      bottomGap: window.innerHeight - rect.bottom,
+    };
+  });
+
+  expect(Math.abs(metrics.center - metrics.viewportCenter)).toBeLessThanOrEqual(2);
+  expect(metrics.bottomGap).toBeGreaterThan(0);
+  expect(metrics.bottomGap).toBeLessThan(80);
+}
+
 test('keeps toolbar visibility and movement lock controls usable', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await createPublicBoard(page, `E2E toolbar visibility ${Date.now()}`);
 
   await expect(page.locator('.toolbar')).toBeVisible();
+  await expectToolbarBottomCentered(page);
   await page.getByRole('button', { name: 'ツールバーを非表示' }).click();
   await expect(page.locator('.toolbar')).toBeHidden();
 
-  await page.getByRole('button', { name: 'ツールバーを表示' }).click();
+  const restoreButton = page.getByRole('button', { name: 'ツールバーを表示' });
+  const restoreBox = await restoreButton.boundingBox();
+  expect(restoreBox).not.toBeNull();
+  if (restoreBox) {
+    expect(Math.abs(restoreBox.x + restoreBox.width / 2 - 640)).toBeLessThanOrEqual(2);
+    expect(900 - restoreBox.y - restoreBox.height).toBeGreaterThan(0);
+  }
+
+  await restoreButton.click();
   await expect(page.locator('.toolbar')).toBeVisible();
 
   const lockButton = page.getByRole('button', { name: 'ツールバーの移動をロック' });
@@ -55,6 +79,15 @@ test('opens and closes drawing settings without losing selections', async ({ pag
   const widthSlider = page.locator('#whiteboard-width');
 
   await expect(settingsToggle).toHaveAttribute('aria-expanded', 'true');
+  const mainToolbarHeight = await page.locator('.toolbar').evaluate((element) => element.getBoundingClientRect().height);
+  const panelBox = await settingsPanel.boundingBox();
+  expect(panelBox).not.toBeNull();
+  if (panelBox) {
+    expect(panelBox.x).toBeGreaterThanOrEqual(0);
+    expect(panelBox.y).toBeGreaterThanOrEqual(0);
+    expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(1280);
+    expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(900);
+  }
   await colorButton.click();
   await widthSlider.focus();
   await widthSlider.press('ArrowRight');
@@ -69,6 +102,30 @@ test('opens and closes drawing settings without losing selections', async ({ pag
 
   await settingsToggle.click();
   await expect(settingsPanel).toBeVisible();
+  await page.getByRole('button', { name: 'ツールバーを拡大' }).click();
+  await expect(page.locator('.scale-value')).toHaveText('110%');
+  await page.getByRole('button', { name: 'ツールバーを縮小' }).click();
+  await expect(page.locator('.scale-value')).toHaveText('100%');
+  expect(await page.locator('.toolbar').evaluate((element) => element.getBoundingClientRect().height)).toBe(mainToolbarHeight);
+});
+
+test('keeps the main toolbar in one row and allows mobile horizontal scrolling', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await createPublicBoard(page, `E2E toolbar row ${Date.now()}`);
+
+  await expectToolbarBottomCentered(page);
+  const rowMetrics = await page.locator('.toolbar-primary').evaluate((element) => ({
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight,
+    overflowX: getComputedStyle(element).overflowX,
+    childTops: Array.from(element.children).map((child) => Math.round(child.getBoundingClientRect().top)),
+  }));
+  expect(rowMetrics.overflowX).toBe('auto');
+  expect(rowMetrics.scrollWidth).toBeGreaterThan(rowMetrics.clientWidth);
+  expect(rowMetrics.scrollHeight).toBe(rowMetrics.clientHeight);
+  expect(new Set(rowMetrics.childTops).size).toBe(1);
 });
 
 test('starts with settings closed on mobile and keeps the toolbar inside the viewport after resize', async ({ page }) => {
