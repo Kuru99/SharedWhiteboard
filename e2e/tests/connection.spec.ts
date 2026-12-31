@@ -227,23 +227,27 @@ test('shows connection status states with live region attributes', async ({ page
 });
 
 test('displays connecting, disconnected, reconnecting, syncing, and connected labels', async ({ page }) => {
-  let attempt = 0;
-  let heldRoute: WebSocketRoute | null = null;
+  let phase: 'hold-initial' | 'allow-reconnect' = 'hold-initial';
+  const initialRoutes = new Set<WebSocketRoute>();
+  let reconnectedRoute: WebSocketRoute | null = null;
   let heldSyncComplete: string | Buffer | null = null;
 
   await page.context().routeWebSocket((url) => url.pathname === '/ws', (route) => {
-    attempt += 1;
-    if (attempt === 1) {
-      heldRoute = route;
+    if (phase === 'hold-initial') {
+      initialRoutes.add(route);
+      route.onClose(() => {
+        initialRoutes.delete(route);
+      });
       return;
     }
+
     const server = route.connectToServer();
     server.onMessage((message) => {
       const payload = typeof message === 'string' ? message : message.toString('utf8');
       const data = JSON.parse(payload) as { type?: string };
       if (data.type === 'sync_complete' && heldSyncComplete === null) {
+        reconnectedRoute = route;
         heldSyncComplete = message;
-        heldRoute = route;
         return;
       }
       route.send(message);
@@ -263,12 +267,18 @@ test('displays connecting, disconnected, reconnecting, syncing, and connected la
   expect(response.ok()).toBeTruthy();
 
   const status = page.getByRole('status');
+  await expect.poll(() => initialRoutes.size).toBeGreaterThan(0);
   await expect(status).toHaveAttribute('aria-live', 'polite');
   await expect(status).toHaveAttribute('data-connection-state', 'connecting');
   await expect(status).toHaveText('接続中');
 
-  if (!heldRoute) throw new Error('Expected initial WebSocket route to be held');
-  (heldRoute as WebSocketRoute).close({ code: 1001, reason: 'E2E disconnect' });
+  phase = 'allow-reconnect';
+  const routesToClose = Array.from(initialRoutes);
+  initialRoutes.clear();
+  for (const route of routesToClose) {
+    route.close({ code: 1001, reason: 'E2E disconnect' });
+  }
+
   await expect(status).toHaveAttribute('data-connection-state', 'disconnected');
   await expect(status).toHaveText('切断');
 
@@ -278,10 +288,10 @@ test('displays connecting, disconnected, reconnecting, syncing, and connected la
   await expect(status).toHaveAttribute('data-connection-state', 'syncing', { timeout: 5_000 });
   await expect(status).toHaveText('同期中');
 
-  if (!heldRoute || heldSyncComplete === null) {
+  if (!reconnectedRoute || heldSyncComplete === null) {
     throw new Error('Expected reconnected WebSocket sync_complete message to be held');
   }
-  (heldRoute as WebSocketRoute).send(heldSyncComplete);
+  (reconnectedRoute as WebSocketRoute).send(heldSyncComplete);
   await expect(status).toHaveAttribute('data-connection-state', 'connected');
   await expect(status).toHaveText('接続済み');
 });
