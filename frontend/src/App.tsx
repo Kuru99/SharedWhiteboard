@@ -303,17 +303,19 @@ function WhiteboardApp() {
             className="sidebar-toggle"
             onClick={() => setSidebarOpen((open) => !open)}
             aria-label="ホワイトボード一覧の表示切替"
+            aria-expanded={sidebarOpen}
+            title="ホワイトボード一覧の表示切替"
           >
-            ☰
+            <span aria-hidden="true">☰</span>
           </button>
-          <h1>シェアホワ</h1>
+          <h1 className="app-brand">シェアホワ</h1>
           {selectedBoardId && (
             <span className="board-title-chip" title={selectedBoardTitle || selectedBoardId}>
               {selectedBoardTitle || selectedBoardId}
             </span>
           )}
         </div>
-        <div className="status-indicator" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div className="header-actions">
           {selectedBoardId && currentRole && (
             <span
               className={`role-badge ${currentRole}`}
@@ -328,7 +330,7 @@ function WhiteboardApp() {
               onClick={() => setInviteModalBoardId(selectedBoardId)}
               title="招待リンクを共有"
             >
-              🔗 招待
+              <span aria-hidden="true">🔗</span><span className="header-action-label">招待</span>
             </button>
           )}
           {selectedBoardId && selectedBoardVisibility === 'public' && (
@@ -337,29 +339,32 @@ function WhiteboardApp() {
               onClick={copyBoardUrl}
               title="ボードのURLをコピー"
             >
-              {boardUrlCopied ? '✓ コピー済み' : '🔗 ボードのURLをコピー'}
+              <span aria-hidden="true">{boardUrlCopied ? '✓' : '🔗'}</span>
+              <span className="header-action-label">{boardUrlCopied ? 'コピー済み' : 'ボードのURLをコピー'}</span>
             </button>
           )}
           <button
+            className="header-secondary-btn"
             onClick={() => {
               setSelectedBoardId('')
               setSelectedBoardTitle('')
               setSelectedBoardVisibility(null)
             }}
             title="ホームに戻る"
-            style={{ padding: '4px 8px', borderRadius: '4px', border: '1px solid #cbd5e1', background: '#f1f5f9', cursor: 'pointer', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '4px' }}
           >
-            🏠 ホーム
+            <span aria-hidden="true">🏠</span><span className="header-action-label">ホーム</span>
           </button>
           <button
+            className="header-secondary-btn"
             onClick={() => window.location.reload()}
             title="ページを再読み込み"
-            style={{ marginRight: '8px', padding: '4px 8px', borderRadius: '4px', border: '1px solid #cbd5e1', background: '#f1f5f9', cursor: 'pointer', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '4px' }}
           >
-            🔄 更新
+            <span aria-hidden="true">🔄</span><span className="header-action-label">更新</span>
           </button>
-          <span className="dot"></span>
-          Live
+          <span className="status-indicator" aria-label="接続中">
+            <span className="dot" aria-hidden="true"></span>
+            <span>Live</span>
+          </span>
         </div>
       </header>
       <div className="main-content">
