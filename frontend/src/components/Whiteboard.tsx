@@ -1821,7 +1821,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
             display: flex;
           }
           .toolbar[data-settings-open="true"] .toolbar-settings {
-            justify-content: center;
+            justify-content: flex-start;
           }
           .settings-group {
             flex: 1 1 auto;
@@ -1876,6 +1876,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
           overflow-y: auto;
           overscroll-behavior: contain;
           touch-action: pan-x pan-y;
+          justify-content: flex-start;
           flex-wrap: nowrap;
           padding: 6px;
           border: 1px solid var(--color-border);
