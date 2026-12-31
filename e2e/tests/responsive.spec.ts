@@ -1,5 +1,11 @@
 import { expect, Locator, Page, test, TestInfo } from '@playwright/test';
-import { createPublicBoard } from './helpers';
+import {
+  canvasDimensions,
+  createPublicBoard,
+  drawLine,
+  drawnPixelCount,
+  expectCanvasToContainDrawing,
+} from './helpers';
 
 const VIEWPORTS = [
   { width: 1280, height: 900, label: 'desktop' },
@@ -316,4 +322,67 @@ test('header controls expose accessible names including invite', async ({ page }
   await expect(page.getByRole('button', { name: 'ホーム' })).toBeVisible();
   await expect(page.getByRole('button', { name: '更新' })).toBeVisible();
   await expectHeaderLayout(page);
+});
+
+const HEIGHT_VIEWPORTS = [
+  { width: 844, height: 390, label: 'landscape-phone' },
+  { width: 667, height: 375, label: 'small-landscape' },
+  { width: 390, height: 844, label: 'portrait-phone' },
+  { width: 320, height: 700, label: 'small-portrait' },
+] as const;
+
+async function expectCanvasMatchesParentAndViewport(page: Page): Promise<void> {
+  const appContainer = page.locator('.app-container');
+  const canvas = page.locator('canvas');
+  await expect(appContainer).toBeVisible();
+  await expect(canvas).toBeVisible();
+  await expectWithinViewport(page, appContainer);
+  await expectWithinViewport(page, canvas);
+  await expect.poll(() => canvasDimensions(page)).toMatchObject({ matchParent: true });
+
+  const displayMatchesParent = await canvas.evaluate((el: HTMLCanvasElement) => {
+    const parent = el.parentElement;
+    if (!parent) return false;
+    const rect = el.getBoundingClientRect();
+    const parentRect = parent.getBoundingClientRect();
+    return Math.abs(rect.width - parentRect.width) < 1 &&
+      Math.abs(rect.height - parentRect.height) < 1;
+  });
+  expect(displayMatchesParent).toBe(true);
+}
+
+for (const viewport of HEIGHT_VIEWPORTS) {
+  test(`app and canvas fit within viewport at ${viewport.width}x${viewport.height} (${viewport.label})`, async ({ page }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await createPublicBoard(page, `E2E height ${viewport.width}x${viewport.height} ${Date.now()}`);
+
+    await expectCanvasMatchesParentAndViewport(page);
+    await expectNoHorizontalOverflow(page);
+  });
+}
+
+test('canvas resizes with viewport height and orientation changes while preserving drawing', async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await createPublicBoard(page, `E2E orientation ${Date.now()}`);
+  await expectCanvasMatchesParentAndViewport(page);
+
+  await drawLine(page);
+  await expectCanvasToContainDrawing(page);
+  const initialPixels = await drawnPixelCount(page);
+  const initialDimensions = await canvasDimensions(page);
+
+  await page.setViewportSize({ width: 844, height: 650 });
+  await expectCanvasMatchesParentAndViewport(page);
+  await expect.poll(async () => (await canvasDimensions(page)).height).toBeGreaterThan(initialDimensions.height);
+  await expect.poll(() => drawnPixelCount(page)).toBe(initialPixels);
+
+  const tallerDimensions = await canvasDimensions(page);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectCanvasMatchesParentAndViewport(page);
+  await expect.poll(async () => {
+    const next = await canvasDimensions(page);
+    return next.width !== tallerDimensions.width && next.height !== tallerDimensions.height;
+  }).toBe(true);
+  await expect.poll(() => drawnPixelCount(page)).toBe(initialPixels);
 });
