@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -198,4 +200,51 @@ func TestBroadcastToLocalClientsInvalidMessages(t *testing.T) {
 			broadcastToLocalClients([]byte(tt.msg))
 		})
 	}
+}
+
+// TestPendingMessagesQueueLimits は初期同期中のpendingMessagesの件数・バイト数上限と整合性を確認する。
+func TestPendingMessagesQueueLimits(t *testing.T) {
+	t.Run("件数上限を超えるとエラーを返しキューを変更しない", func(t *testing.T) {
+		client := &wsClient{syncing: true}
+		payload := []byte(`{"type":"draw_step","id":"q"}`)
+		for i := 0; i < maxPendingMessages; i++ {
+			if err := client.deliver(payload); err != nil {
+				t.Fatalf("上限内のdeliver(%d)に失敗: %v", i, err)
+			}
+		}
+		if len(client.pendingMessages) != maxPendingMessages {
+			t.Fatalf("件数 = %d, want %d", len(client.pendingMessages), maxPendingMessages)
+		}
+		wantBytes := maxPendingMessages * len(payload)
+		if client.pendingMessagesBytes != wantBytes {
+			t.Fatalf("バイト数 = %d, want %d", client.pendingMessagesBytes, wantBytes)
+		}
+
+		err := client.deliver(payload)
+		if !errors.Is(err, errPendingQueueLimitExceeded) {
+			t.Fatalf("件数上限超過のエラー = %v, want %v", err, errPendingQueueLimitExceeded)
+		}
+		if len(client.pendingMessages) != maxPendingMessages || client.pendingMessagesBytes != wantBytes {
+			t.Fatalf("上限超過後にキューが変化した: count=%d bytes=%d", len(client.pendingMessages), client.pendingMessagesBytes)
+		}
+	})
+
+	t.Run("バイト数上限を超えるとエラーを返しキューを変更しない", func(t *testing.T) {
+		client := &wsClient{syncing: true}
+		bigMsg := []byte(strings.Repeat("a", maxPendingMessagesBytes))
+		if err := client.deliver(bigMsg); err != nil {
+			t.Fatalf("上限ちょうどのdeliverに失敗: %v", err)
+		}
+		if len(client.pendingMessages) != 1 || client.pendingMessagesBytes != maxPendingMessagesBytes {
+			t.Fatalf("上限ちょうど投入後の状態 = count=%d bytes=%d", len(client.pendingMessages), client.pendingMessagesBytes)
+		}
+
+		err := client.deliver([]byte("x"))
+		if !errors.Is(err, errPendingQueueLimitExceeded) {
+			t.Fatalf("バイト数上限超過のエラー = %v, want %v", err, errPendingQueueLimitExceeded)
+		}
+		if len(client.pendingMessages) != 1 || client.pendingMessagesBytes != maxPendingMessagesBytes {
+			t.Fatalf("上限超過後にキューが変化した: count=%d bytes=%d", len(client.pendingMessages), client.pendingMessagesBytes)
+		}
+	})
 }

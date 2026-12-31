@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -14,8 +15,25 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const initialSyncBarrierType = "__initial_sync_barrier"
-const initialSyncBarrierTimeout = 5 * time.Second
+const (
+	initialSyncBarrierType    = "__initial_sync_barrier"
+	initialSyncBarrierTimeout = 5 * time.Second
+
+	wsWriteWait  = 10 * time.Second
+	wsPongWait   = 60 * time.Second
+	wsPingPeriod = (wsPongWait * 9) / 10
+
+	maxPendingMessages      = 1024
+	maxPendingMessagesBytes = 4 * 1024 * 1024 // 4 MiB
+)
+
+var (
+	wsReadTimeout  = wsPongWait
+	wsWriteTimeout = wsWriteWait
+	wsPingInterval = wsPingPeriod
+
+	errPendingQueueLimitExceeded = errors.New("pending message queue limit exceeded")
+)
 
 type wsClient struct {
 	conn    *websocket.Conn
@@ -24,19 +42,41 @@ type wsClient struct {
 	// syncMu serializes the initial snapshot and Pub/Sub delivery for this
 	// client.  A client is registered before its snapshot is read so that an
 	// update cannot be lost while it is connecting.
-	syncMu          sync.Mutex
-	syncing         bool
-	pendingMessages [][]byte
-	initialMessages map[string]int
-	syncToken       string
-	syncBarrier     chan struct{}
+	syncMu               sync.Mutex
+	syncing              bool
+	pendingMessages      [][]byte
+	pendingMessagesBytes int
+	initialMessages      map[string]int
+	syncToken            string
+	syncBarrier          chan struct{}
 }
 
 func (c *wsClient) writeMessage(messageType int, data []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
+	if err := c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout)); err != nil {
+		return err
+	}
 	return c.conn.WriteMessage(messageType, data)
+}
+
+func (c *wsClient) startPingLoop(done <-chan struct{}) {
+	ticker := time.NewTicker(wsPingInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if err := c.writeMessage(websocket.PingMessage, nil); err != nil {
+				log.Printf("Ping error: %v", err)
+				_ = c.close()
+				return
+			}
+		}
+	}
 }
 
 func (c *wsClient) close() error {
@@ -54,8 +94,16 @@ func (c *wsClient) deliver(msg []byte) error {
 	defer c.syncMu.Unlock()
 
 	if c.syncing {
+		if len(c.pendingMessages)+1 > maxPendingMessages || c.pendingMessagesBytes+len(msg) > maxPendingMessagesBytes {
+			return fmt.Errorf("%w: count=%d/%d bytes=%d/%d",
+				errPendingQueueLimitExceeded,
+				len(c.pendingMessages)+1, maxPendingMessages,
+				c.pendingMessagesBytes+len(msg), maxPendingMessagesBytes,
+			)
+		}
 		messageCopy := append([]byte(nil), msg...)
 		c.pendingMessages = append(c.pendingMessages, messageCopy)
+		c.pendingMessagesBytes += len(messageCopy)
 		return nil
 	}
 
@@ -156,6 +204,26 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 		initialMessages: make(map[string]int),
 	}
 	defer client.close()
+
+	if err := ws.SetReadDeadline(time.Now().Add(wsReadTimeout)); err != nil {
+		log.Printf("Failed to set initial read deadline for board %s: %v", boardId, err)
+		return
+	}
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(wsReadTimeout))
+	})
+
+	pingDone := make(chan struct{})
+	pingFinished := make(chan struct{})
+	go func() {
+		defer close(pingFinished)
+		client.startPingLoop(pingDone)
+	}()
+	defer func() {
+		close(pingDone)
+		_ = client.close()
+		<-pingFinished
+	}()
 
 	// 登録を履歴取得より先に行い、同期中のPub/Sub配信をクライアント単位で
 	// 保留する。履歴送信と保留配信を直列化し、同期完了後に通常配信へ移行する。
@@ -398,7 +466,11 @@ func synchronizeWebSocketClient(client *wsClient, boardId string, role Role, gue
 	}
 
 	client.syncMu.Lock()
-	defer client.syncMu.Unlock()
+	defer func() {
+		client.pendingMessages = nil
+		client.pendingMessagesBytes = 0
+		client.syncMu.Unlock()
+	}()
 
 	for _, msg := range client.pendingMessages {
 		if client.initialMessages[string(msg)] > 0 {
@@ -410,6 +482,7 @@ func synchronizeWebSocketClient(client *wsClient, boardId string, role Role, gue
 		}
 	}
 	client.pendingMessages = nil
+	client.pendingMessagesBytes = 0
 
 	roleMsg, err := json.Marshal(map[string]string{
 		"type":    "role",
@@ -893,6 +966,9 @@ func broadcastToLocalClients(msg []byte) {
 	for _, client := range clients {
 		if err := client.deliver(msg); err != nil {
 			log.Printf("Write error: %v", err)
+			if errors.Is(err, errPendingQueueLimitExceeded) {
+				client.cancelSyncBarrier()
+			}
 			removeBoardClient(boardId, client)
 			if closeErr := client.close(); closeErr != nil {
 				log.Printf("Close error: %v", closeErr)
