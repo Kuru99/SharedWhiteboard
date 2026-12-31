@@ -183,7 +183,8 @@
 }
 
 .ui-tooltip:hover .ui-tooltip__content,
-.ui-tooltip:focus-within .ui-tooltip__content {
+.ui-tooltip:focus-within .ui-tooltip__content,
+.ui-tooltip--touch-visible .ui-tooltip__content {
   opacity: 1;
   visibility: visible;
 }
