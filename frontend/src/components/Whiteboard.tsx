@@ -1531,6 +1531,11 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
           color: #991b1b;
         }
         .whiteboard-canvas {
+          display: block;
+          width: 100%;
+          height: 100%;
+          background-color: var(--color-surface);
+          box-shadow: inset 0 0 0 1px var(--color-border);
           cursor: ${tool === 'text' ? 'text' : isPanning ? 'grabbing' : 'crosshair'};
           touch-action: none;
         }
