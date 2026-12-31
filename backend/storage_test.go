@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"io"
+	"math/big"
 	"regexp"
 	"testing"
 )
@@ -39,7 +42,7 @@ func TestResolveRole(t *testing.T) {
 	}
 }
 
-// TestGenerateToken は要求バイト数に応じた長さと16進形式のトークンが生成されることを確認する。
+// TestGenerateToken は要求バイト数に応じた長さと16進形式のトークン生成、負の長さ・乱数失敗のエラー伝播を確認する。
 func TestGenerateToken(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -53,7 +56,10 @@ func TestGenerateToken(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := generateToken(tt.length)
+			got, err := generateToken(tt.length)
+			if err != nil {
+				t.Fatalf("generateToken(%d)が予期せず失敗: %v", tt.length, err)
+			}
 			if wantLength := tt.length * 2; len(got) != wantLength {
 				t.Errorf("トークンの長さ = %d, want %d", len(got), wantLength)
 			}
@@ -62,20 +68,58 @@ func TestGenerateToken(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("負の長さはエラーになる", func(t *testing.T) {
+		got, err := generateToken(-1)
+		if err == nil || got != "" {
+			t.Fatalf("generateToken(-1) = (%q, %v), want empty string and error", got, err)
+		}
+	})
+
+	t.Run("乱数生成失敗時はエラーを伝播する", func(t *testing.T) {
+		wantErr := errors.New("rand failure")
+		prev := randRead
+		randRead = func([]byte) (int, error) {
+			return 0, wantErr
+		}
+		t.Cleanup(func() { randRead = prev })
+
+		got, err := generateToken(16)
+		if !errors.Is(err, wantErr) || got != "" {
+			t.Fatalf("generateToken(16) = (%q, %v), want error %v", got, err, wantErr)
+		}
+	})
 }
 
-// TestGeneratePassword は生成パスワードの長さと使用文字を確認する。
+// TestGeneratePassword は生成パスワードの長さと使用文字、乱数失敗時のエラー伝播を確認する。
 func TestGeneratePassword(t *testing.T) {
 	const allowed = "abcdefghjkmnpqrstuvwxyz23456789"
 	allowedChars := regexp.MustCompile(`^[abcdefghjkmnpqrstuvwxyz23456789]{8}$`)
 
-	got := generatePassword()
+	got, err := generatePassword()
+	if err != nil {
+		t.Fatalf("generatePassword()が予期せず失敗: %v", err)
+	}
 	if len(got) != 8 {
 		t.Errorf("パスワードの長さ = %d, want 8", len(got))
 	}
 	if !allowedChars.MatchString(got) {
 		t.Errorf("パスワードに使用できない文字が含まれる: %q (許可文字: %s)", got, allowed)
 	}
+
+	t.Run("乱数生成失敗時はエラーを伝播する", func(t *testing.T) {
+		wantErr := errors.New("randInt failure")
+		prev := randInt
+		randInt = func(io.Reader, *big.Int) (*big.Int, error) {
+			return nil, wantErr
+		}
+		t.Cleanup(func() { randInt = prev })
+
+		got, err := generatePassword()
+		if !errors.Is(err, wantErr) || got != "" {
+			t.Fatalf("generatePassword() = (%q, %v), want error %v", got, err, wantErr)
+		}
+	})
 }
 
 // TestHashOwnerToken は所有者トークンのSHA-256ハッシュが期待値と一致することを確認する。

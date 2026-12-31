@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1043,4 +1044,372 @@ func TestDeleteBoardRejectsUntrackedLegacyTokens(t *testing.T) {
 		t.Errorf("削除済みボードへの旧招待利用ステータス = %d, want %d: %s",
 			inviteRecorder.Code, http.StatusNotFound, inviteRecorder.Body.String())
 	}
+}
+
+// TestCreateBoardAtomicity はPublic/Privateボード作成の原子性、型不一致時の不完全データ抑止、乱数失敗時のRedis不変性を確認する。
+func TestCreateBoardAtomicity(t *testing.T) {
+	t.Run("Publicボード作成が正常に完了する", func(t *testing.T) {
+		setupTestRedis(t)
+		req := httptest.NewRequest(http.MethodPost, "/api/boards/create",
+			strings.NewReader(`{"title":"公開作成テスト","visibility":"public","owner_id":"owner-pub"}`))
+		rec := httptest.NewRecorder()
+		handleCreateBoard(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("Public作成ステータス = %d, want %d: %s", rec.Code, http.StatusCreated, rec.Body.String())
+		}
+		var resp struct {
+			Board       Board  `json:"board"`
+			AccessToken string `json:"access_token"`
+			OwnerToken  string `json:"owner_token"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("レスポンス解析に失敗: %v", err)
+		}
+		if resp.Board.ID == "" || resp.OwnerToken == "" || resp.AccessToken != "" {
+			t.Fatalf("Public作成レスポンスが不正: %+v", resp)
+		}
+		for _, indexKey := range []string{allBoardsKey, boardsIndexKey} {
+			if ok, err := rdb.SIsMember(ctx, indexKey, resp.Board.ID).Result(); err != nil || !ok {
+				t.Fatalf("インデックス %q に登録されていない: ok=%t err=%v", indexKey, ok, err)
+			}
+		}
+	})
+
+	t.Run("Privateボード作成でOwnerSessionと30日TTLが原子的に保存される", func(t *testing.T) {
+		setupTestRedis(t)
+		req := httptest.NewRequest(http.MethodPost, "/api/boards/create",
+			strings.NewReader(`{"title":"非公開作成テスト","visibility":"private","owner_id":"owner-priv"}`))
+		rec := httptest.NewRecorder()
+		handleCreateBoard(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("Private作成ステータス = %d, want %d: %s", rec.Code, http.StatusCreated, rec.Body.String())
+		}
+		var resp struct {
+			Board       Board  `json:"board"`
+			AccessToken string `json:"access_token"`
+			OwnerToken  string `json:"owner_token"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("レスポンス解析に失敗: %v", err)
+		}
+		if resp.Board.ID == "" || resp.OwnerToken == "" || resp.AccessToken == "" {
+			t.Fatalf("Private作成レスポンスが不正: %+v", resp)
+		}
+		if ok, err := rdb.SIsMember(ctx, allBoardsKey, resp.Board.ID).Result(); err != nil || !ok {
+			t.Fatalf("allBoardsKeyに登録されていない: ok=%t err=%v", ok, err)
+		}
+		if ok, err := rdb.SIsMember(ctx, boardsIndexKey, resp.Board.ID).Result(); err != nil || ok {
+			t.Fatalf("PrivateボードがboardsIndexKeyに登録された: ok=%t err=%v", ok, err)
+		}
+		sessTTL, err := rdb.TTL(ctx, fmt.Sprintf(sessionKey, resp.AccessToken)).Result()
+		if err != nil || sessTTL <= 29*24*time.Hour {
+			t.Fatalf("OwnerSession TTL = %v, err=%v", sessTTL, err)
+		}
+		sessionsTTL, err := rdb.TTL(ctx, fmt.Sprintf(boardSessionsKey, resp.Board.ID)).Result()
+		if err != nil || sessionsTTL <= 29*24*time.Hour {
+			t.Fatalf("boardSessionsKey TTL = %v, err=%v", sessionsTTL, err)
+		}
+	})
+
+	t.Run("Redisキー型不一致時は500を返し部分データが残らない", func(t *testing.T) {
+		setupTestRedis(t)
+		// allBoardsKeyをSetではなくStringにして型不一致を発生させる。
+		if err := rdb.Set(ctx, allBoardsKey, "wrong-type", 0).Err(); err != nil {
+			t.Fatalf("型不一致データ作成に失敗: %v", err)
+		}
+		before, err := rdb.DBSize(ctx).Result()
+		if err != nil {
+			t.Fatalf("作成前DBSize取得に失敗: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/api/boards/create",
+			strings.NewReader(`{"title":"型不一致テスト","visibility":"private","owner_id":"owner-err"}`))
+		rec := httptest.NewRecorder()
+		handleCreateBoard(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("型不一致時のステータス = %d, want %d: %s", rec.Code, http.StatusInternalServerError, rec.Body.String())
+		}
+
+		after, err := rdb.DBSize(ctx).Result()
+		if err != nil {
+			t.Fatalf("作成後DBSize取得に失敗: %v", err)
+		}
+		if after != before {
+			t.Fatalf("型不一致失敗時に部分キーが作成された: before=%d after=%d", before, after)
+		}
+	})
+
+	t.Run("トークン生成失敗時は500を返しRedisを変更しない", func(t *testing.T) {
+		setupTestRedis(t)
+		prev := randRead
+		randRead = func([]byte) (int, error) { return 0, errors.New("rand error") }
+		t.Cleanup(func() { randRead = prev })
+
+		before, err := rdb.DBSize(ctx).Result()
+		if err != nil {
+			t.Fatalf("作成前DBSize取得に失敗: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/boards/create",
+			strings.NewReader(`{"title":"乱数失敗テスト","visibility":"public","owner_id":"owner-rand"}`))
+		rec := httptest.NewRecorder()
+		handleCreateBoard(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("乱数失敗時のステータス = %d, want %d: %s", rec.Code, http.StatusInternalServerError, rec.Body.String())
+		}
+		after, err := rdb.DBSize(ctx).Result()
+		if err != nil {
+			t.Fatalf("作成後DBSize取得に失敗: %v", err)
+		}
+		if after != before {
+			t.Fatalf("乱数失敗時にRedisが変更された: before=%d after=%d", before, after)
+		}
+	})
+}
+
+// TestCreateSessionAndInviteAtomicity はSession・Invite作成の正常系・Board不存在・型不一致・トークン衝突・削除競合・TTL維持を確認する。
+func TestCreateSessionAndInviteAtomicity(t *testing.T) {
+	t.Run("正常作成とTTL仕様", func(t *testing.T) {
+		setupTestRedis(t)
+		const boardID = "storage-atomic-sess-invite"
+		seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPrivate})
+
+		sessToken, err := createSession(boardID, RoleEditor, "guest-1")
+		if err != nil {
+			t.Fatalf("createSessionに失敗: %v", err)
+		}
+		sessTTL, err := rdb.TTL(ctx, fmt.Sprintf(sessionKey, sessToken)).Result()
+		if err != nil || sessTTL <= 29*24*time.Hour {
+			t.Fatalf("Session TTL = %v, err=%v", sessTTL, err)
+		}
+		sessionsTTL, err := rdb.TTL(ctx, fmt.Sprintf(boardSessionsKey, boardID)).Result()
+		if err != nil || sessionsTTL <= 29*24*time.Hour {
+			t.Fatalf("boardSessionsKey TTL = %v, err=%v", sessionsTTL, err)
+		}
+
+		inviteTok, err := createInvite(boardID, RoleViewer)
+		if err != nil {
+			t.Fatalf("createInviteに失敗: %v", err)
+		}
+		if ttl, err := rdb.TTL(ctx, fmt.Sprintf(inviteTokenKey, inviteTok)).Result(); err != nil || ttl != -1 {
+			t.Fatalf("Invite TTL = %v, want -1 (永続), err=%v", ttl, err)
+		}
+		if ttl, err := rdb.TTL(ctx, fmt.Sprintf(boardInvitesKey, boardID)).Result(); err != nil || ttl != -1 {
+			t.Fatalf("boardInvitesKey TTL = %v, want -1 (永続), err=%v", ttl, err)
+		}
+	})
+
+	t.Run("Board不存在時はerrBoardNotFoundを返す", func(t *testing.T) {
+		setupTestRedis(t)
+		if _, err := createSession("missing-board", RoleEditor, "guest-1"); !errors.Is(err, errBoardNotFound) {
+			t.Fatalf("createSession(missing) err = %v, want %v", err, errBoardNotFound)
+		}
+		if _, err := createInvite("missing-board", RoleViewer); !errors.Is(err, errBoardNotFound) {
+			t.Fatalf("createInvite(missing) err = %v, want %v", err, errBoardNotFound)
+		}
+	})
+
+	t.Run("Redisキー型不一致時はエラーとなりトークンキーを作成しない", func(t *testing.T) {
+		setupTestRedis(t)
+		const boardID = "storage-atomic-type-mismatch"
+		seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPrivate})
+		if err := rdb.Set(ctx, fmt.Sprintf(boardSessionsKey, boardID), "wrong-type", 0).Err(); err != nil {
+			t.Fatalf("Session一覧の型不一致作成に失敗: %v", err)
+		}
+		if err := rdb.Set(ctx, fmt.Sprintf(boardInvitesKey, boardID), "wrong-type", 0).Err(); err != nil {
+			t.Fatalf("Invite一覧の型不一致作成に失敗: %v", err)
+		}
+		before, err := rdb.DBSize(ctx).Result()
+		if err != nil {
+			t.Fatalf("DBSize取得に失敗: %v", err)
+		}
+
+		if _, err := createSession(boardID, RoleEditor, "guest-1"); err == nil {
+			t.Fatal("Session一覧の型不一致でcreateSessionが成功した")
+		}
+		if _, err := createInvite(boardID, RoleViewer); err == nil {
+			t.Fatal("Invite一覧の型不一致でcreateInviteが成功した")
+		}
+		after, err := rdb.DBSize(ctx).Result()
+		if err != nil || after != before {
+			t.Fatalf("型不一致時にキー数が変化した: before=%d after=%d err=%v", before, after, err)
+		}
+	})
+
+	t.Run("トークン衝突時はerrTokenConflictを返し既存キーを上書きしない", func(t *testing.T) {
+		setupTestRedis(t)
+		const boardID = "storage-atomic-token-conflict"
+		seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPrivate})
+
+		prev := randRead
+		randRead = func(b []byte) (int, error) {
+			for i := range b {
+				b[i] = 0xab
+			}
+			return len(b), nil
+		}
+		t.Cleanup(func() { randRead = prev })
+
+		if _, err := createSession(boardID, RoleEditor, "first-guest"); err != nil {
+			t.Fatalf("1回目createSessionに失敗: %v", err)
+		}
+		if _, err := createSession(boardID, RoleViewer, "second-guest"); !errors.Is(err, errTokenConflict) {
+			t.Fatalf("衝突createSession err = %v, want %v", err, errTokenConflict)
+		}
+
+		if _, err := createInvite(boardID, RoleEditor); err != nil {
+			t.Fatalf("1回目createInviteに失敗: %v", err)
+		}
+		if _, err := createInvite(boardID, RoleViewer); !errors.Is(err, errTokenConflict) {
+			t.Fatalf("衝突createInvite err = %v, want %v", err, errTokenConflict)
+		}
+	})
+
+	t.Run("Board削除との競合でも不整合が起きない", func(t *testing.T) {
+		setupTestRedis(t)
+		const (
+			boardID    = "storage-session-delete-race"
+			ownerToken = "race-owner-token"
+		)
+		seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPrivate})
+		if err := saveOwnerToken(boardID, ownerToken); err != nil {
+			t.Fatalf("OwnerToken保存に失敗: %v", err)
+		}
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = createSession(boardID, RoleEditor, "race-guest")
+		}()
+		go func() {
+			defer wg.Done()
+			_ = deleteBoardAtomically(boardID, ownerToken, true)
+		}()
+		wg.Wait()
+
+		if exists, err := rdb.Exists(ctx, fmt.Sprintf(boardMetaKey, boardID)).Result(); err != nil || exists != 0 {
+			t.Fatalf("削除後にBoardメタデータが残っている: exists=%d err=%v", exists, err)
+		}
+	})
+}
+
+// TestDeleteBoardAtomicityAndValidation は通常/管理者削除、認証・不存在、Undo履歴(Hash/List)、型不一致時の部分削除抑止、Pub/Sub通知を確認する。
+func TestDeleteBoardAtomicityAndValidation(t *testing.T) {
+	t.Run("通常削除と管理者削除でPub/Sub通知とUndo履歴Hash/Listが削除される", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			admin bool
+		}{
+			{name: "通常削除"},
+			{name: "管理者削除", admin: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				setupTestRedis(t)
+				boardID := "storage-atomic-del-" + tc.name
+				const ownerToken = "atomic-del-owner"
+				seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPublic})
+				if err := saveOwnerToken(boardID, ownerToken); err != nil {
+					t.Fatalf("OwnerToken保存に失敗: %v", err)
+				}
+				if tc.admin {
+					t.Setenv("ADMIN_TOKEN", "test-admin-secret")
+				}
+
+				hashUndoKey := fmt.Sprintf(boardUndoHistoryKey, boardID, "0")
+				listUndoKey := fmt.Sprintf(boardUndoLegacyHistoryKey, boardID, "0", "legacy-guest")
+				undoIndexKey := fmt.Sprintf(boardUndoIndexKey, boardID)
+				if err := rdb.HSet(ctx, hashUndoKey, "guest-1", `[{"id":"a","undoId":"a"}]`).Err(); err != nil {
+					t.Fatalf("Hash Undo履歴作成に失敗: %v", err)
+				}
+				if err := rdb.RPush(ctx, listUndoKey, "legacy-a").Err(); err != nil {
+					t.Fatalf("List Undo履歴作成に失敗: %v", err)
+				}
+				if err := rdb.SAdd(ctx, undoIndexKey, hashUndoKey, listUndoKey).Err(); err != nil {
+					t.Fatalf("UndoIndex登録に失敗: %v", err)
+				}
+
+				pubsub := rdb.Subscribe(ctx, boardDeletedChannelName)
+				defer pubsub.Close()
+				if _, err := pubsub.Receive(ctx); err != nil {
+					t.Fatalf("Pub/Sub購読開始に失敗: %v", err)
+				}
+
+				rec := performWebSocketTestBoardDelete(boardID, ownerToken, tc.admin)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("削除ステータス = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+				}
+				for _, key := range []string{hashUndoKey, listUndoKey, undoIndexKey, fmt.Sprintf(boardMetaKey, boardID)} {
+					if exists, err := rdb.Exists(ctx, key).Result(); err != nil || exists != 0 {
+						t.Fatalf("削除後にキー %q が残っている: exists=%d err=%v", key, exists, err)
+					}
+				}
+				select {
+				case msg := <-pubsub.Channel():
+					if msg.Payload != boardID {
+						t.Fatalf("削除通知payload = %q, want %q", msg.Payload, boardID)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("削除通知を受信できなかった")
+				}
+			})
+		}
+	})
+
+	t.Run("OwnerToken不正は403、Board不存在は404を返す", func(t *testing.T) {
+		setupTestRedis(t)
+		const boardID = "storage-atomic-del-auth"
+		seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPublic})
+		if err := saveOwnerToken(boardID, "correct-owner"); err != nil {
+			t.Fatalf("OwnerToken保存に失敗: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/api/boards/delete",
+			strings.NewReader(`{"boardId":"storage-atomic-del-auth","owner_token":"wrong-owner"}`))
+		rec := httptest.NewRecorder()
+		handleDeleteBoard(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("不正OwnerTokenのステータス = %d, want %d", rec.Code, http.StatusForbidden)
+		}
+		if exists, err := rdb.Exists(ctx, fmt.Sprintf(boardMetaKey, boardID)).Result(); err != nil || exists != 1 {
+			t.Fatalf("403後にBoardが削除された: exists=%d err=%v", exists, err)
+		}
+
+		reqMissing := httptest.NewRequest(http.MethodPost, "/api/boards/delete",
+			strings.NewReader(`{"boardId":"does-not-exist","owner_token":"any"}`))
+		recMissing := httptest.NewRecorder()
+		handleDeleteBoard(recMissing, reqMissing)
+		if recMissing.Code != http.StatusNotFound {
+			t.Fatalf("不存在Boardのステータス = %d, want %d", recMissing.Code, http.StatusNotFound)
+		}
+	})
+
+	t.Run("Redisキー型不一致時は500を返し部分削除しない", func(t *testing.T) {
+		setupTestRedis(t)
+		const (
+			boardID    = "storage-atomic-del-type-mismatch"
+			ownerToken = "type-mismatch-owner"
+		)
+		seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPublic})
+		if err := saveOwnerToken(boardID, ownerToken); err != nil {
+			t.Fatalf("OwnerToken保存に失敗: %v", err)
+		}
+		// boardStateKeyをListではなくStringにして型不一致を発生させる。
+		stateKey := fmt.Sprintf(boardStateKey, boardID)
+		if err := rdb.Set(ctx, stateKey, "wrong-type", 0).Err(); err != nil {
+			t.Fatalf("型不一致データ作成に失敗: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/api/boards/delete",
+			strings.NewReader(fmt.Sprintf(`{"boardId":%q,"owner_token":%q}`, boardID, ownerToken)))
+		rec := httptest.NewRecorder()
+		handleDeleteBoard(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("型不一致削除ステータス = %d, want %d: %s", rec.Code, http.StatusInternalServerError, rec.Body.String())
+		}
+		for _, key := range []string{fmt.Sprintf(boardMetaKey, boardID), fmt.Sprintf(ownerTokenKey, boardID), stateKey} {
+			if exists, err := rdb.Exists(ctx, key).Result(); err != nil || exists != 1 {
+				t.Fatalf("型不一致失敗時にキー %q が部分削除された: exists=%d err=%v", key, exists, err)
+			}
+		}
+	})
 }

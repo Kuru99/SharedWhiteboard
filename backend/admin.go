@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -50,43 +51,14 @@ func handleAdminDeleteBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 対象のボードが存在するか確認する。
-	board, err := getBoard(req.BoardID)
-	if err != nil {
-		log.Printf("Admin delete: failed to get board: %v", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	if board == nil {
-		http.Error(w, "Board not found", http.StatusNotFound)
-		return
-	}
-
-	// ボードと関連する描画・トークンデータを削除する。
-	if err := deleteBoardData(req.BoardID); err != nil {
-		log.Printf("Admin delete: failed to delete board data: %v", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	// 公開ボード一覧から削除する。
-	if err := rdb.SRem(ctx, boardsIndexKey, req.BoardID).Err(); err != nil {
-		log.Printf("Admin delete: failed to remove public index: %v", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	// 全ボード一覧から削除する。
-	if err := rdb.SRem(ctx, allBoardsKey, req.BoardID).Err(); err != nil {
-		log.Printf("Admin delete: failed to remove all-boards index: %v", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	if err := publishBoardDeleted(req.BoardID); err != nil {
-		log.Printf("Admin delete: failed to publish board deletion: %v", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	if err := deleteBoardAtomically(req.BoardID, "", false); err != nil {
+		switch {
+		case errors.Is(err, errBoardNotFound):
+			http.Error(w, "Board not found", http.StatusNotFound)
+		default:
+			log.Printf("Admin delete: failed to delete board atomically: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		}
 		return
 	}
 
