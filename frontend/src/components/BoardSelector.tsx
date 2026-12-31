@@ -211,20 +211,35 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
 
       {/* 作成完了後のパスワード表示 */}
       {createdBoardInfo && (
-        <div className="password-reveal">
-          <p className="password-reveal-title">🔒 プライベートボードを作成しました</p>
-          <p className="password-reveal-subtitle">このパスワードは今後ここには表示されません。必ず控えてください。</p>
-          <div className="password-item">
-            <span className="password-label">✏️ 編集用パスワード</span>
-            <code className="password-value">{createdBoardInfo.edit_password}</code>
-            <button className="copy-btn" onClick={() => copyToClipboard(createdBoardInfo.edit_password)}>コピー</button>
+        <div className="password-reveal" role="status" aria-live="polite">
+          <div className="password-reveal-header">
+            <p className="password-reveal-title">🔒 プライベートボードを作成しました</p>
+            <p className="password-reveal-subtitle">このパスワードは今後ここには表示されません。必ず控えてください。</p>
           </div>
-          <div className="password-item">
-            <span className="password-label">👁 閲覧用パスワード</span>
+          <div className="password-item password-item--editor">
+            <span className="password-label password-label--editor">✏️ 編集用パスワード</span>
+            <code className="password-value">{createdBoardInfo.edit_password}</code>
+            <button
+              type="button"
+              className="copy-btn"
+              onClick={() => copyToClipboard(createdBoardInfo.edit_password)}
+            >
+              コピー
+            </button>
+          </div>
+          <div className="password-item password-item--viewer">
+            <span className="password-label password-label--viewer">👁 閲覧用パスワード</span>
             <code className="password-value">{createdBoardInfo.view_password}</code>
-            <button className="copy-btn" onClick={() => copyToClipboard(createdBoardInfo.view_password)}>コピー</button>
+            <button
+              type="button"
+              className="copy-btn"
+              onClick={() => copyToClipboard(createdBoardInfo.view_password)}
+            >
+              コピー
+            </button>
           </div>
           <button
+            type="button"
             className="btn-go-board"
             onClick={() => {
               onBoardSelect(createdBoardInfo.board_id, 'private', createdBoardInfo.title);
@@ -238,39 +253,53 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
 
       {showCreateForm && (
         <div className="create-board-form">
-          <input
-            type="text"
-            placeholder="ボード名を入力..."
-            value={newBoardTitle}
-            onChange={(e) => setNewBoardTitle(e.target.value)}
-            onKeyPress={(e) => e.key === 'Enter' && handleCreateBoard()}
-          />
-          <div className="visibility-toggle">
-            <button
-              className={`vis-btn ${newBoardVisibility === 'public' ? 'active' : ''}`}
-              onClick={() => setNewBoardVisibility('public')}
-              type="button"
-            >
-              パブリック
-            </button>
-            <button
-              className={`vis-btn ${newBoardVisibility === 'private' ? 'active' : ''}`}
-              onClick={() => setNewBoardVisibility('private')}
-              type="button"
-            >
-              プライベート
-            </button>
+          <h3 className="create-board-form-title">新しいボードを作成</h3>
+          <div className="create-board-field">
+            <label className="create-board-label" htmlFor="new-board-title">ボード名</label>
+            <input
+              id="new-board-title"
+              type="text"
+              placeholder="ボード名を入力..."
+              value={newBoardTitle}
+              onChange={(e) => setNewBoardTitle(e.target.value)}
+              onKeyPress={(e) => e.key === 'Enter' && handleCreateBoard()}
+            />
           </div>
-          {newBoardVisibility === 'private' && (
-            <p className="private-note">
-              パスワードが自動生成されます。作成後に表示されます。
-            </p>
-          )}
+          <div className="create-board-field">
+            <span className="create-board-label">公開範囲</span>
+            <div className="visibility-toggle" role="group" aria-label="公開範囲">
+              <button
+                className={`vis-btn ${newBoardVisibility === 'public' ? 'active' : ''}`}
+                onClick={() => setNewBoardVisibility('public')}
+                type="button"
+                aria-pressed={newBoardVisibility === 'public'}
+              >
+                パブリック
+              </button>
+              <button
+                className={`vis-btn ${newBoardVisibility === 'private' ? 'active' : ''}`}
+                onClick={() => setNewBoardVisibility('private')}
+                type="button"
+                aria-pressed={newBoardVisibility === 'private'}
+              >
+                プライベート
+              </button>
+            </div>
+            {newBoardVisibility === 'private' ? (
+              <p className="private-note">
+                パスワードが自動生成されます。作成後に表示されます。
+              </p>
+            ) : (
+              <p className="visibility-note">
+                URLを知っている人は誰でも閲覧・描画できます。
+              </p>
+            )}
+          </div>
           <div className="form-actions">
-            <button onClick={handleCreateBoard} disabled={loading}>
+            <button type="button" onClick={handleCreateBoard} disabled={loading}>
               {loading ? '作成中...' : '作成'}
             </button>
-            <button onClick={() => setShowCreateForm(false)}>キャンセル</button>
+            <button type="button" onClick={() => setShowCreateForm(false)}>キャンセル</button>
           </div>
         </div>
       )}
