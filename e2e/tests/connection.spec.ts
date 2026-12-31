@@ -204,3 +204,84 @@ test('blocks edits while disconnected and syncing, then resumes after server syn
     await verificationContext.close();
   }
 });
+
+test('shows connection status states with live region attributes', async ({ page }) => {
+  await page.context().routeWebSocket((url) => url.pathname === '/ws', (route) => {
+    const server = route.connectToServer();
+    server.onMessage((message) => {
+      route.send(message);
+    });
+  });
+
+  await createPublicBoard(page, `E2E status states ${Date.now()}`);
+
+  const header = page.getByRole('banner');
+  await expect(header.locator('.status-indicator')).toHaveCount(0);
+  await expect(header.getByText('Live', { exact: true })).toHaveCount(0);
+
+  const status = page.getByRole('status');
+  await expect(status).toBeVisible();
+  await expect(status).toHaveAttribute('aria-live', 'polite');
+  await expect(status).toHaveAttribute('data-connection-state', 'connected');
+  await expect(status).toHaveText('接続済み');
+});
+
+test('displays connecting, disconnected, reconnecting, syncing, and connected labels', async ({ page }) => {
+  let attempt = 0;
+  let heldRoute: WebSocketRoute | null = null;
+  let heldSyncComplete: string | Buffer | null = null;
+
+  await page.context().routeWebSocket((url) => url.pathname === '/ws', (route) => {
+    attempt += 1;
+    if (attempt === 1) {
+      heldRoute = route;
+      return;
+    }
+    const server = route.connectToServer();
+    server.onMessage((message) => {
+      const payload = typeof message === 'string' ? message : message.toString('utf8');
+      const data = JSON.parse(payload) as { type?: string };
+      if (data.type === 'sync_complete' && heldSyncComplete === null) {
+        heldSyncComplete = message;
+        heldRoute = route;
+        return;
+      }
+      route.send(message);
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'ホワイトボード一覧の表示切替' }).click();
+  await page.getByRole('button', { name: /新規作成/ }).click();
+  await page.getByPlaceholder('ボード名を入力...').fill(`E2E all statuses ${Date.now()}`);
+  const creation = page.waitForResponse((response) =>
+    response.url().endsWith('/api/boards/create') &&
+    response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: '作成', exact: true }).click();
+  const response = await creation;
+  expect(response.ok()).toBeTruthy();
+
+  const status = page.getByRole('status');
+  await expect(status).toHaveAttribute('aria-live', 'polite');
+  await expect(status).toHaveAttribute('data-connection-state', 'connecting');
+  await expect(status).toHaveText('接続中');
+
+  if (!heldRoute) throw new Error('Expected initial WebSocket route to be held');
+  (heldRoute as WebSocketRoute).close({ code: 1001, reason: 'E2E disconnect' });
+  await expect(status).toHaveAttribute('data-connection-state', 'disconnected');
+  await expect(status).toHaveText('切断');
+
+  await expect(status).toHaveAttribute('data-connection-state', 'reconnecting', { timeout: 5_000 });
+  await expect(status).toHaveText('再接続中');
+
+  await expect(status).toHaveAttribute('data-connection-state', 'syncing', { timeout: 5_000 });
+  await expect(status).toHaveText('同期中');
+
+  if (!heldRoute || heldSyncComplete === null) {
+    throw new Error('Expected reconnected WebSocket sync_complete message to be held');
+  }
+  (heldRoute as WebSocketRoute).send(heldSyncComplete);
+  await expect(status).toHaveAttribute('data-connection-state', 'connected');
+  await expect(status).toHaveText('接続済み');
+});

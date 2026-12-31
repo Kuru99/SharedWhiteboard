@@ -1297,27 +1297,6 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
       >
         {connectionStatusLabels[connectionStatus]}
       </div>
-      {/* 閲覧者バナー */}
-      {role === 'viewer' && (
-        <div style={{
-          position: 'absolute',
-          bottom: '16px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          background: 'rgba(124,58,237,0.92)',
-          color: '#fff',
-          padding: '8px 20px',
-          borderRadius: '20px',
-          fontSize: '0.85rem',
-          fontWeight: '600',
-          zIndex: 3000,
-          pointerEvents: 'none',
-          boxShadow: '0 4px 12px rgba(124,58,237,0.35)',
-          letterSpacing: '0.02em',
-        }}>
-          👁 閲覧専用モード（描画はできません）
-        </div>
-      )}
       {role !== 'viewer' && (
         <>
           {/* 非表示時の再表示ボタン */}
@@ -1511,24 +1490,48 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         }
         .connection-status {
           position: absolute;
-          top: 12px;
-          right: 16px;
+          top: var(--space-3);
+          right: var(--space-4);
           z-index: 3001;
-          padding: 4px 10px;
-          border-radius: 12px;
-          background: #e2e8f0;
-          color: #334155;
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: var(--space-1) var(--space-3);
+          border: 1px solid var(--color-border);
+          border-radius: 999px;
+          background: var(--color-background);
+          color: var(--color-text-secondary);
+          box-shadow: var(--shadow-sm);
           font-size: 0.75rem;
+          font-weight: 600;
+          line-height: 1.4;
           pointer-events: none;
         }
+        .connection-status::before {
+          content: '';
+          width: 7px;
+          height: 7px;
+          flex: 0 0 auto;
+          border-radius: 50%;
+          background: var(--color-text-secondary);
+        }
         .connection-status.connected {
-          background: #dcfce7;
-          color: #166534;
+          border-color: #b8d7c0;
+          background: var(--color-primary-light);
+          color: #356044;
+        }
+        .connection-status.connected::before {
+          background: var(--color-primary);
         }
         .connection-status.disconnected,
         .connection-status.reconnecting {
-          background: #fee2e2;
-          color: #991b1b;
+          border-color: rgb(220 91 91 / 35%);
+          background: rgb(220 91 91 / 10%);
+          color: #a63a3a;
+        }
+        .connection-status.disconnected::before,
+        .connection-status.reconnecting::before {
+          background: var(--color-danger);
         }
         .whiteboard-canvas {
           display: block;
@@ -1861,6 +1864,12 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         }
 
         @media (max-width: 600px) {
+          .connection-status {
+            top: var(--space-2);
+            right: var(--space-2);
+            padding: var(--space-1) var(--space-2);
+            font-size: 0.72rem;
+          }
           .toolbar {
             width: calc(100vw - 16px);
             max-width: calc(100vw - 16px);

@@ -223,7 +223,9 @@ test('does not render editing toolbar for a viewer session', async ({ page }) =>
     await viewerPage.locator('#board-password').fill(result.board.view_password);
     await viewerPage.getByRole('button', { name: '入室する' }).click();
     await expect(viewerPage.locator('canvas')).toBeVisible();
-    await expect(viewerPage.getByText('閲覧専用モード（描画はできません）')).toBeVisible();
+    await expect(viewerPage.getByRole('banner').locator('.role-badge.viewer')).toHaveText('👁 閲覧者');
+    await expect(viewerPage.getByRole('banner').locator('.role-badge.viewer')).toHaveAttribute('title', '閲覧者：閲覧のみ可能');
+    await expect(viewerPage.getByText('閲覧専用モード（描画はできません）')).toHaveCount(0);
     await expect(viewerPage.locator('.toolbar')).toHaveCount(0);
   } finally {
     await viewerContext.close();

@@ -121,6 +121,8 @@ async function expectHeaderLayout(page: Page): Promise<void> {
   for (const button of await header.locator('button:visible').all()) {
     await expectWithinViewport(page, button);
   }
+  await expect(header.locator('.status-indicator')).toHaveCount(0);
+  await expect(header.getByText('Live', { exact: true })).toHaveCount(0);
   await expectNoHorizontalOverflow(page);
 }
 
@@ -253,6 +255,8 @@ for (const viewport of VIEWPORTS) {
 
     const boardUrlButton = page.getByRole('button', { name: 'ボードのURLをコピー' });
     await expect(boardUrlButton).toBeVisible();
+    await expect(page.getByRole('banner').locator('.role-badge.editor')).toHaveText('✏️ 編集者');
+    await expect(page.getByRole('banner').locator('.role-badge.editor')).toHaveAttribute('title', '編集者：描画できます');
     await expect(page.getByRole('button', { name: 'ホーム' })).toBeVisible();
     await expect(page.getByRole('button', { name: '更新' })).toBeVisible();
 

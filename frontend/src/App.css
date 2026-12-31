@@ -89,8 +89,7 @@
 
 .role-badge,
 .invite-header-btn,
-.header-secondary-btn,
-.status-indicator {
+.header-secondary-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -142,22 +141,6 @@
   border-color: var(--color-primary);
   background: var(--color-primary-light);
   color: var(--color-text-primary);
-}
-
-.status-indicator {
-  gap: var(--space-1);
-  padding: 0 var(--space-2);
-  color: var(--color-text-secondary);
-  font-size: 0.75rem;
-  font-weight: 600;
-}
-
-.dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--color-primary);
-  box-shadow: 0 0 0 3px var(--color-primary-light);
 }
 
 .main-content {
@@ -432,11 +415,6 @@ main {
     min-width: 36px;
     min-height: 36px;
     padding: 0 var(--space-2);
-  }
-
-  .status-indicator {
-    min-height: 32px;
-    padding: 0 var(--space-1);
   }
 
   .welcome-screen {

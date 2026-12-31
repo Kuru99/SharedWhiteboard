@@ -283,7 +283,9 @@ test.describe('Canvas Pointer Events', () => {
       await viewerPage.locator('#board-password').fill(result.board.view_password);
       await viewerPage.getByRole('button', { name: '入室する' }).click();
       await expect(viewerPage.locator('canvas')).toBeVisible();
-      await expect(viewerPage.getByText('閲覧専用モード（描画はできません）')).toBeVisible();
+      await expect(viewerPage.getByRole('banner').locator('.role-badge.viewer')).toHaveText('👁 閲覧者');
+      await expect(viewerPage.getByRole('banner').locator('.role-badge.viewer')).toHaveAttribute('title', '閲覧者：閲覧のみ可能');
+      await expect(viewerPage.getByText('閲覧専用モード（描画はできません）')).toHaveCount(0);
 
       const before = await canvasPixelBounds(viewerPage);
       const point = await canvasPoint(viewerPage, 0.4, 0.5);

@@ -361,10 +361,6 @@ function WhiteboardApp() {
           >
             <span aria-hidden="true">🔄</span><span className="header-action-label">更新</span>
           </button>
-          <span className="status-indicator" aria-label="接続中">
-            <span className="dot" aria-hidden="true"></span>
-            <span>Live</span>
-          </span>
         </div>
       </header>
       <div className="main-content">
