@@ -2009,15 +2009,15 @@ func TestWebSocketPendingQueueLimitDisconnectsClient(t *testing.T) {
 		server := setupWebSocketIntegration(t)
 		seedWebSocketBoard(t, Board{ID: boardID, Title: "保留上限", Visibility: VisibilityPublic})
 
-		snapshotReady := make(chan struct{})
+		beforeBarrierReady := make(chan struct{})
 		releaseSync := make(chan struct{})
 		var releaseOnce sync.Once
-		initialSyncSnapshotHook = func() {
-			close(snapshotReady)
+		initialSyncBeforeBarrierHook = func() {
+			close(beforeBarrierReady)
 			<-releaseSync
 		}
 		defer func() {
-			initialSyncSnapshotHook = nil
+			initialSyncBeforeBarrierHook = nil
 			releaseOnce.Do(func() { close(releaseSync) })
 		}()
 
@@ -2026,6 +2026,7 @@ func TestWebSocketPendingQueueLimitDisconnectsClient(t *testing.T) {
 			t.Fatalf("Session作成に失敗: %v", err)
 		}
 		dialDone := make(chan error, 1)
+		dialWaited := false
 		go func() {
 			conn, response, err := dialWebSocketTest(t, server, boardID, token)
 			if response != nil && response.Body != nil {
@@ -2036,24 +2037,57 @@ func TestWebSocketPendingQueueLimitDisconnectsClient(t *testing.T) {
 			}
 			dialDone <- err
 		}()
+		defer func() {
+			releaseOnce.Do(func() { close(releaseSync) })
+			if dialWaited {
+				return
+			}
+			select {
+			case <-dialDone:
+			case <-time.After(5 * time.Second):
+				t.Errorf("テスト終了時に接続goroutineが終了しなかった")
+			}
+		}()
 
 		select {
-		case <-snapshotReady:
+		case <-beforeBarrierReady:
 		case <-time.After(5 * time.Second):
-			t.Fatal("初期同期スナップショット位置に到達しなかった")
+			t.Fatal("初期同期のbarrier送信前フックに到達しなかった")
 		}
 
-		// 上限+1件を配信してpendingMessages上限超過を発生させる。
-		for i := 0; i <= maxPendingMessages; i++ {
+		// syncMu解放後かつsyncing==trueの状態で1024件目までは格納できることを確認する。
+		for i := 0; i < maxPendingMessages; i++ {
 			payload := fmt.Sprintf(`{"type":"draw_step","id":"overflow-%d","boardId":%q}`, i, boardID)
 			broadcastToLocalClients([]byte(payload))
 		}
+
+		clientsMu.Lock()
+		var serverClient *wsClient
+		for c := range boardClients[boardID] {
+			serverClient = c
+		}
+		clientsMu.Unlock()
+		if serverClient == nil {
+			t.Fatal("1024件格納後にクライアントが登録されていない")
+		}
+		serverClient.syncMu.Lock()
+		queuedCount := len(serverClient.pendingMessages)
+		serverClient.syncMu.Unlock()
+		if queuedCount != maxPendingMessages {
+			t.Fatalf("上限ちょうどの保留件数 = %d, want %d", queuedCount, maxPendingMessages)
+		}
+
+		// 1025件目で上限超過となり切断・登録解除されることを確認する。
+		overflowPayload := fmt.Sprintf(`{"type":"draw_step","id":"overflow-%d","boardId":%q}`, maxPendingMessages, boardID)
+		broadcastToLocalClients([]byte(overflowPayload))
 
 		waitForBoardClientCount(t, boardID, 0)
 		releaseOnce.Do(func() { close(releaseSync) })
 		select {
 		case <-dialDone:
+			dialWaited = true
 		case <-time.After(5 * time.Second):
+			dialWaited = true
 			t.Fatal("上限超過後の接続goroutineが終了しなかった")
 		}
 	})

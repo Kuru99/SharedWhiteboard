@@ -152,6 +152,10 @@ var (
 	// initialSyncSnapshotHook は同期競合を決定的に検証するためのテスト用フック。
 	// 通常はnilで、ランタイムの通信経路には影響しない。
 	initialSyncSnapshotHook func()
+
+	// initialSyncBeforeBarrierHook はsyncMu解放後かつsyncing==trueの状態で
+	// 初期同期を一時停止するためのテスト用フック。通常はnil。
+	initialSyncBeforeBarrierHook func()
 )
 
 func isAllowedOrigin(origin string) bool {
@@ -451,6 +455,10 @@ func synchronizeWebSocketClient(client *wsClient, boardId string, role Role, gue
 	client.syncToken = token
 	client.syncBarrier = barrier
 	client.syncMu.Unlock()
+
+	if hook := initialSyncBeforeBarrierHook; hook != nil {
+		hook()
+	}
 
 	barrierMsg, err := json.Marshal(map[string]string{
 		"type":    initialSyncBarrierType,
