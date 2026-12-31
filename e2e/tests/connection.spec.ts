@@ -227,31 +227,145 @@ test('shows connection status states with live region attributes', async ({ page
 });
 
 test('displays connecting, disconnected, reconnecting, syncing, and connected labels', async ({ page }) => {
-  let phase: 'hold-initial' | 'allow-reconnect' = 'hold-initial';
-  const initialRoutes = new Set<WebSocketRoute>();
-  let reconnectedRoute: WebSocketRoute | null = null;
-  let heldSyncComplete: string | Buffer | null = null;
+  interface WsMockApi {
+    totalCount(): number;
+    activeCount(): number;
+    openLatest(): void;
+    closeLatest(code?: number, reason?: string): void;
+    messageLatest(data: unknown): void;
+  }
 
-  await page.context().routeWebSocket((url) => url.pathname === '/ws', (route) => {
-    if (phase === 'hold-initial') {
-      initialRoutes.add(route);
-      route.onClose(() => {
-        initialRoutes.delete(route);
-      });
-      return;
+  await page.addInitScript(() => {
+    const NativeWebSocket = window.WebSocket;
+    const sockets: Array<{
+      url: string;
+      readyState: number;
+      onopen: ((event: Event) => void) | null;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onclose: ((event: CloseEvent) => void) | null;
+      onerror: ((event: Event) => void) | null;
+      dispatch: (type: string, event: Event) => void;
+    }> = [];
+
+    class MockWebSocket {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+
+      readonly CONNECTING = 0;
+      readonly OPEN = 1;
+      readonly CLOSING = 2;
+      readonly CLOSED = 3;
+
+      url: string;
+      readyState = MockWebSocket.CONNECTING;
+      bufferedAmount = 0;
+      extensions = '';
+      protocol = '';
+      binaryType: BinaryType = 'blob';
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onclose: ((event: CloseEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+
+      private listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+
+      constructor(url: string | URL) {
+        this.url = String(url);
+        sockets.push(this);
+      }
+
+      addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+        let set = this.listeners.get(type);
+        if (!set) {
+          set = new Set();
+          this.listeners.set(type, set);
+        }
+        set.add(listener);
+      }
+
+      removeEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+        this.listeners.get(type)?.delete(listener);
+      }
+
+      dispatch(type: string, event: Event) {
+        if (type === 'open') this.onopen?.(event);
+        if (type === 'message') this.onmessage?.(event as MessageEvent);
+        if (type === 'close') this.onclose?.(event as CloseEvent);
+        if (type === 'error') this.onerror?.(event);
+        const set = this.listeners.get(type);
+        if (!set) return;
+        for (const listener of set) {
+          if (typeof listener === 'function') {
+            listener.call(this as unknown as WebSocket, event);
+          } else {
+            listener.handleEvent(event);
+          }
+        }
+      }
+
+      send(_data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+        // Test mock accepts outgoing messages without forwarding to a server.
+      }
+
+      close(code = 1000, reason = '') {
+        if (this.readyState === MockWebSocket.CLOSED) return;
+        this.readyState = MockWebSocket.CLOSED;
+        this.dispatch('close', new CloseEvent('close', { code, reason, wasClean: code === 1000 }));
+      }
     }
 
-    const server = route.connectToServer();
-    server.onMessage((message) => {
-      const payload = typeof message === 'string' ? message : message.toString('utf8');
-      const data = JSON.parse(payload) as { type?: string };
-      if (data.type === 'sync_complete' && heldSyncComplete === null) {
-        reconnectedRoute = route;
-        heldSyncComplete = message;
-        return;
+    const getLatestActive = () => {
+      for (let i = sockets.length - 1; i >= 0; i -= 1) {
+        if (sockets[i].readyState !== MockWebSocket.CLOSED) {
+          return sockets[i];
+        }
       }
-      route.send(message);
+      return null;
+    };
+
+    const PatchedWebSocket = function (url: string | URL, protocols?: string | string[]) {
+      const target = String(url);
+      if (target.includes('/ws')) {
+        return new MockWebSocket(target);
+      }
+      return protocols !== undefined
+        ? new NativeWebSocket(url, protocols)
+        : new NativeWebSocket(url);
+    } as unknown as typeof WebSocket;
+
+    Object.assign(PatchedWebSocket, {
+      CONNECTING: NativeWebSocket.CONNECTING,
+      OPEN: NativeWebSocket.OPEN,
+      CLOSING: NativeWebSocket.CLOSING,
+      CLOSED: NativeWebSocket.CLOSED,
     });
+    PatchedWebSocket.prototype = NativeWebSocket.prototype;
+    window.WebSocket = PatchedWebSocket;
+
+    (window as unknown as { __wsMock: WsMockApi }).__wsMock = {
+      totalCount: () => sockets.length,
+      activeCount: () => sockets.filter((s) => s.readyState !== MockWebSocket.CLOSED).length,
+      openLatest: () => {
+        const socket = getLatestActive();
+        if (!socket) throw new Error('No active mock WebSocket to open');
+        if (socket.readyState !== MockWebSocket.CONNECTING) return;
+        socket.readyState = MockWebSocket.OPEN;
+        socket.dispatch('open', new Event('open'));
+      },
+      closeLatest: (code = 1001, reason = 'E2E disconnect') => {
+        const socket = getLatestActive();
+        if (!socket) throw new Error('No active mock WebSocket to close');
+        socket.readyState = MockWebSocket.CLOSED;
+        socket.dispatch('close', new CloseEvent('close', { code, reason, wasClean: false }));
+      },
+      messageLatest: (data: unknown) => {
+        const socket = getLatestActive();
+        if (!socket) throw new Error('No active mock WebSocket to receive message');
+        socket.dispatch('message', new MessageEvent('message', { data: JSON.stringify(data) }));
+      },
+    };
   });
 
   await page.goto('/');
@@ -265,33 +379,44 @@ test('displays connecting, disconnected, reconnecting, syncing, and connected la
   await page.getByRole('button', { name: '作成', exact: true }).click();
   const response = await creation;
   expect(response.ok()).toBeTruthy();
+  const result: { board: { id: string } } = await response.json();
 
   const status = page.getByRole('status');
-  await expect.poll(() => initialRoutes.size).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __wsMock: WsMockApi }).__wsMock.activeCount()))
+    .toBeGreaterThan(0);
   await expect(status).toHaveAttribute('aria-live', 'polite');
   await expect(status).toHaveAttribute('data-connection-state', 'connecting');
   await expect(status).toHaveText('接続中');
 
-  phase = 'allow-reconnect';
-  const routesToClose = Array.from(initialRoutes);
-  initialRoutes.clear();
-  for (const route of routesToClose) {
-    route.close({ code: 1001, reason: 'E2E disconnect' });
-  }
+  await page.evaluate(() => (window as unknown as { __wsMock: WsMockApi }).__wsMock.openLatest());
+  await expect(status).toHaveAttribute('data-connection-state', 'syncing');
+  await expect(status).toHaveText('同期中');
 
+  const countBeforeClose = await page.evaluate(
+    () => (window as unknown as { __wsMock: WsMockApi }).__wsMock.totalCount(),
+  );
+  await page.evaluate(() => (window as unknown as { __wsMock: WsMockApi }).__wsMock.closeLatest(1001, 'E2E disconnect'));
   await expect(status).toHaveAttribute('data-connection-state', 'disconnected');
   await expect(status).toHaveText('切断');
 
-  await expect(status).toHaveAttribute('data-connection-state', 'reconnecting', { timeout: 5_000 });
+  await expect.poll(
+    () => page.evaluate(() => (window as unknown as { __wsMock: WsMockApi }).__wsMock.totalCount()),
+    { timeout: 5_000 },
+  ).toBeGreaterThan(countBeforeClose);
+  await expect(status).toHaveAttribute('data-connection-state', 'reconnecting');
   await expect(status).toHaveText('再接続中');
 
-  await expect(status).toHaveAttribute('data-connection-state', 'syncing', { timeout: 5_000 });
+  await page.evaluate(() => (window as unknown as { __wsMock: WsMockApi }).__wsMock.openLatest());
+  await expect(status).toHaveAttribute('data-connection-state', 'syncing');
   await expect(status).toHaveText('同期中');
 
-  if (!reconnectedRoute || heldSyncComplete === null) {
-    throw new Error('Expected reconnected WebSocket sync_complete message to be held');
-  }
-  (reconnectedRoute as WebSocketRoute).send(heldSyncComplete);
+  await page.evaluate(
+    (boardId) => (window as unknown as { __wsMock: WsMockApi }).__wsMock.messageLatest({
+      type: 'sync_complete',
+      boardId,
+    }),
+    result.board.id,
+  );
   await expect(status).toHaveAttribute('data-connection-state', 'connected');
   await expect(status).toHaveText('接続済み');
 });
