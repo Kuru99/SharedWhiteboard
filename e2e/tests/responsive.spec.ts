@@ -385,4 +385,164 @@ test('canvas resizes with viewport height and orientation changes while preservi
     return next.width !== tallerDimensions.width && next.height !== tallerDimensions.height;
   }).toBe(true);
   await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
+
+  const portraitDimensions = await canvasDimensions(page);
+
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expectCanvasMatchesParentAndViewport(page);
+  await expect.poll(async () => {
+    const next = await canvasDimensions(page);
+    return (
+      next.width > portraitDimensions.width &&
+      next.height < portraitDimensions.height &&
+      next.width === initialDimensions.width &&
+      next.height === initialDimensions.height
+    );
+  }).toBe(true);
+  await expect.poll(() => drawnPixelCount(page)).toBe(initialPixels);
+});
+
+async function expectToolbarAndSettingsPanelWithinViewport(page: Page): Promise<void> {
+  const toolbar = page.locator('.toolbar');
+  const settingsPanel = page.locator('.toolbar-settings');
+  await expect(toolbar).toBeVisible();
+  await expect(settingsPanel).toBeVisible();
+
+  await expect.poll(async () => page.evaluate(() => {
+    const toolbarEl = document.querySelector<HTMLElement>('.toolbar');
+    const panelEl = document.querySelector<HTMLElement>('.toolbar-settings');
+    if (!toolbarEl || !panelEl) return null;
+
+    const tRect = toolbarEl.getBoundingClientRect();
+    const pRect = panelEl.getBoundingClientRect();
+    const pStyle = getComputedStyle(panelEl);
+    const overlapsVertically = pRect.top < tRect.bottom - 1 && pRect.bottom > tRect.top + 1;
+    const overlapsHorizontally = pRect.left < tRect.right - 1 && pRect.right > tRect.left + 1;
+    const gapAbove = tRect.top - pRect.bottom;
+    const gapBelow = pRect.top - tRect.bottom;
+    const isAdjacentVertically = (gapAbove >= -1 && gapAbove <= 24) || (gapBelow >= -1 && gapBelow <= 24);
+
+    return {
+      toolbarInViewport: (
+        tRect.left >= -1 &&
+        tRect.top >= -1 &&
+        tRect.right <= window.innerWidth + 1 &&
+        tRect.bottom <= window.innerHeight + 1
+      ),
+      panelInViewport: (
+        pRect.left >= -1 &&
+        pRect.top >= -1 &&
+        pRect.right <= window.innerWidth + 1 &&
+        pRect.bottom <= window.innerHeight + 1
+      ),
+      overlapsToolbar: overlapsVertically && overlapsHorizontally,
+      isAdjacentVertically,
+      scrollable: (
+        ['auto', 'scroll'].includes(pStyle.overflowY) &&
+        ['auto', 'scroll'].includes(pStyle.overflowX)
+      ),
+    };
+  })).toEqual({
+    toolbarInViewport: true,
+    panelInViewport: true,
+    overlapsToolbar: false,
+    isAdjacentVertically: true,
+    scrollable: true,
+  });
+}
+
+test('keeps settings panel usable and within viewport during dynamic resize', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 900 });
+  await createPublicBoard(page, `E2E settings dynamic resize ${Date.now()}`);
+
+  const settingsToggle = page.locator('.settings-toggle');
+  const settingsPanel = page.locator('.toolbar-settings');
+  const widthSlider = page.locator('#whiteboard-width');
+  const colorButtons = ['#eb4d4b', '#6ab04c', '#22a6b3', '#be2edd'];
+
+  await expect(settingsToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(settingsPanel).toBeHidden();
+
+  await settingsToggle.click();
+  await expect(settingsToggle).toHaveAttribute('aria-expanded', 'true');
+  await expectToolbarAndSettingsPanelWithinViewport(page);
+
+  const resizeSteps = [
+    { width: 320, height: 700 },
+    { width: 667, height: 375 },
+    { width: 844, height: 390 },
+    { width: 390, height: 844 },
+  ] as const;
+
+  for (let index = 0; index < resizeSteps.length; index += 1) {
+    const step = resizeSteps[index];
+    await page.setViewportSize({ width: step.width, height: step.height });
+    await expect(settingsToggle).toHaveAttribute('aria-expanded', 'true');
+    await expectToolbarAndSettingsPanelWithinViewport(page);
+    await expectNoHorizontalOverflow(page);
+
+    const colorButton = settingsPanel.locator(`button[aria-label="色 ${colorButtons[index]}"]`);
+    await colorButton.click();
+    await expect(colorButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(widthSlider).toBeVisible();
+    await expect(widthSlider).toBeEnabled();
+  }
+});
+
+test('switches toolbar layout cleanly when resizing across the 600px breakpoint', async ({ page }) => {
+  const widths = [640, 600, 375, 640] as const;
+  const colorSequence = ['#eb4d4b', '#6ab04c', '#22a6b3', '#f0932b'] as const;
+
+  await page.setViewportSize({ width: widths[0], height: 900 });
+  await createPublicBoard(page, `E2E breakpoint 600 ${Date.now()}`);
+
+  const toolbar = page.locator('.toolbar');
+  const settingsToggle = page.locator('.settings-toggle');
+  const settingsPanel = page.locator('.toolbar-settings');
+
+  for (let index = 0; index < widths.length; index += 1) {
+    const width = widths[index];
+    const isMobileLayout = width <= 600;
+    const expectedBottom = isMobileLayout ? 8 : 16;
+
+    await page.setViewportSize({ width, height: 900 });
+    await expect(toolbar).toBeVisible();
+
+    await expect.poll(async () => toolbar.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return {
+        bottom: Number.parseFloat(style.bottom),
+        inViewport: (
+          rect.left >= -1 &&
+          rect.top >= -1 &&
+          rect.right <= window.innerWidth + 1 &&
+          rect.bottom <= window.innerHeight + 1
+        ),
+      };
+    })).toMatchObject({
+      bottom: expectedBottom,
+      inViewport: true,
+    });
+    await expectNoHorizontalOverflow(page);
+
+    await expect(settingsToggle).toBeVisible();
+    await expect(settingsToggle).toBeEnabled();
+    if ((await settingsToggle.getAttribute('aria-expanded')) === 'false') {
+      await settingsToggle.click();
+    }
+    await expect(settingsToggle).toHaveAttribute('aria-expanded', 'true');
+    await expectToolbarAndSettingsPanelWithinViewport(page);
+
+    const colorButton = settingsPanel.locator(`button[aria-label="色 ${colorSequence[index]}"]`);
+    await colorButton.click();
+    await expect(colorButton).toHaveAttribute('aria-pressed', 'true');
+
+    await settingsToggle.click();
+    await expect(settingsToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(settingsPanel).toBeHidden();
+    await settingsToggle.click();
+    await expect(settingsToggle).toHaveAttribute('aria-expanded', 'true');
+    await expectToolbarAndSettingsPanelWithinViewport(page);
+  }
 });
