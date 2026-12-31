@@ -97,6 +97,8 @@ async function expectBoardListFits(page: Page, title: string): Promise<void> {
   await expect(boardItem).toBeVisible();
   await expect(boardTitle).toHaveText(title);
   await expect(deleteButton).toBeEnabled();
+  await expect.poll(async () => (await sidebar.boundingBox())?.x ?? Number.NEGATIVE_INFINITY)
+    .toBeGreaterThanOrEqual(0);
   await expectWithinViewport(page, sidebar);
   await expectWithinViewport(page, boardItem);
   await expectWithinViewport(page, boardTitle);
