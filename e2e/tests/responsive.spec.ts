@@ -50,6 +50,54 @@ async function expectNoHorizontalOverflow(page: Page): Promise<void> {
   expect(dimensions.bodyWidth).toBeLessThanOrEqual(dimensions.bodyClientWidth + 1);
 }
 
+async function expectToolbarLayering(page: Page, sidebarOpen: boolean): Promise<void> {
+  const toolbar = page.locator('.toolbar');
+  await expect(toolbar).toBeVisible();
+
+  const result = await page.evaluate(({ sidebarOpen }) => {
+    const toolbarElement = document.querySelector<HTMLElement>('.toolbar');
+    if (!toolbarElement) return { overlaps: false, topmostIsSidebar: false, topmostIsToolbar: false };
+
+    const toolbarBox = toolbarElement.getBoundingClientRect();
+    const sidebarElement = document.querySelector<HTMLElement>('aside.sidebar');
+    const sidebarBox = sidebarElement?.getBoundingClientRect();
+    if (!sidebarOpen || !sidebarBox) {
+      const point = {
+        x: toolbarBox.left + toolbarBox.width / 2,
+        y: toolbarBox.top + toolbarBox.height / 2,
+      };
+      const topmost = document.elementFromPoint(point.x, point.y);
+      return {
+        overlaps: false,
+        topmostIsSidebar: false,
+        topmostIsToolbar: Boolean(topmost?.closest('.toolbar')),
+      };
+    }
+
+    const left = Math.max(toolbarBox.left, sidebarBox.left);
+    const right = Math.min(toolbarBox.right, sidebarBox.right);
+    const top = Math.max(toolbarBox.top, sidebarBox.top);
+    const bottom = Math.min(toolbarBox.bottom, sidebarBox.bottom);
+    if (left >= right || top >= bottom) {
+      return { overlaps: false, topmostIsSidebar: false, topmostIsToolbar: false };
+    }
+
+    const topmost = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    return {
+      overlaps: true,
+      topmostIsSidebar: Boolean(topmost?.closest('aside.sidebar')),
+      topmostIsToolbar: Boolean(topmost?.closest('.toolbar')),
+    };
+  }, { sidebarOpen });
+
+  if (sidebarOpen && result.overlaps) {
+    expect(result.topmostIsSidebar).toBe(true);
+    expect(result.topmostIsToolbar).toBe(false);
+  } else if (!sidebarOpen) {
+    expect(result.topmostIsToolbar).toBe(true);
+  }
+}
+
 async function expectHeaderLayout(page: Page): Promise<void> {
   const header = page.getByRole('banner');
   await expect(header).toBeVisible();
@@ -94,8 +142,10 @@ async function expectBoardListFits(page: Page, title: string): Promise<void> {
   const boardItem = sidebar.locator('.board-item').filter({ hasText: title }).first();
   const boardTitle = boardItem.locator('.board-title');
   const deleteButton = boardItem.locator('.btn-delete');
+  const boardSelector = sidebar.locator('.board-selector');
 
   await expect(sidebar).toHaveClass(/open/);
+  await boardItem.scrollIntoViewIfNeeded();
   await expect(boardItem).toBeVisible();
   await expect(boardTitle).toHaveText(title);
   await expect(deleteButton).toBeEnabled();
@@ -106,11 +156,16 @@ async function expectBoardListFits(page: Page, title: string): Promise<void> {
   await expectWithinViewport(page, boardTitle);
   await expectWithinViewport(page, deleteButton);
 
-  const listDimensions = await sidebar.evaluate((element) => ({
+  const listDimensions = await boardSelector.evaluate((element) => ({
     scrollWidth: element.scrollWidth,
     clientWidth: element.clientWidth,
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+    overflowY: getComputedStyle(element).overflowY,
   }));
   expect(listDimensions.scrollWidth).toBeLessThanOrEqual(listDimensions.clientWidth + 1);
+  expect(listDimensions.scrollHeight).toBeGreaterThanOrEqual(listDimensions.clientHeight);
+  expect(['auto', 'scroll']).toContain(listDimensions.overflowY);
 
   const itemDimensions = await boardItem.evaluate((element) => ({
     scrollWidth: element.scrollWidth,
@@ -204,6 +259,7 @@ for (const viewport of VIEWPORTS) {
     const sidebarIsOpen = await sidebar.evaluate((element) => element.classList.contains('open'));
     if (!sidebarIsOpen) await sidebarToggle.click();
     await expectBoardListFits(page, longTitle);
+    await expectToolbarLayering(page, viewport.width <= 900);
     await attachScreenshot(page, testInfo, `sidebar-open-${viewport.width}`);
 
     if (viewport.width <= 900) {
@@ -213,9 +269,11 @@ for (const viewport of VIEWPORTS) {
       await expect(sidebar).toHaveClass(/open/);
       await page.locator('.board-item').filter({ hasText: longTitle }).first().click();
       await expect(sidebar).toHaveClass(/closed/);
+      await expectToolbarLayering(page, false);
     } else {
       await sidebarToggle.click();
       await expect(sidebar).toHaveClass(/closed/);
+      await expectToolbarLayering(page, false);
     }
 
     await expectHeaderLayout(page);
