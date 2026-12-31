@@ -230,6 +230,10 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 		}
 		token, err := createSession(req.BoardID, RoleEditor, req.GuestID)
 		if err != nil {
+			if errors.Is(err, errBoardNotFound) {
+				http.Error(w, "Board not found", http.StatusNotFound)
+				return
+			}
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
@@ -264,6 +268,10 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 
 	token, err := createSession(req.BoardID, role, req.GuestID)
 	if err != nil {
+		if errors.Is(err, errBoardNotFound) {
+			http.Error(w, "Board not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
@@ -376,6 +384,10 @@ func handleUseInvite(w http.ResponseWriter, r *http.Request) {
 	// セッション発行
 	token, err := createSession(invite.BoardID, invite.Role, req.GuestID)
 	if err != nil {
+		if errors.Is(err, errBoardNotFound) {
+			http.Error(w, "Board not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}

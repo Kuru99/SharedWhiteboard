@@ -60,6 +60,7 @@ func TestCreateSession(t *testing.T) {
 		boardID = "storage-create-session"
 		guestID = "guest-1"
 	)
+	seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPrivate})
 	token, err := createSession(boardID, RoleViewer, guestID)
 	if err != nil {
 		t.Fatalf("セッションの作成に失敗: %v", err)
@@ -83,6 +84,8 @@ func TestResolveRoleWithRedis(t *testing.T) {
 	setupTestRedis(t)
 
 	const boardID = "storage-resolve-role"
+	seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPrivate})
+	seedWebSocketBoard(t, Board{ID: "another-board", Visibility: VisibilityPrivate})
 	validToken, err := createSession(boardID, RoleViewer, "guest-1")
 	if err != nil {
 		t.Fatalf("有効なセッションの作成に失敗: %v", err)
