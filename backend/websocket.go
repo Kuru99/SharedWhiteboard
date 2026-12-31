@@ -191,7 +191,38 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 
-		// メッセージを検証し、boardIdを追加
+		// 1. JSONとして解析できること、2. JSONオブジェクトであることを確認
+		var data map[string]interface{}
+		if err := json.Unmarshal(msg, &data); err != nil || data == nil {
+			log.Printf("Invalid WebSocket message: invalid JSON object")
+
+			// 送信者にエラーを通知
+			errorMsg, _ := json.Marshal(map[string]string{
+				"type":    "error",
+				"message": "invalid message format",
+			})
+
+			if writeErr := client.writeMessage(websocket.TextMessage, errorMsg); writeErr != nil {
+				log.Printf("Failed to send error message: %v", writeErr)
+				break
+			}
+
+			// 不正なメッセージは後続処理に流さない
+			continue
+		}
+
+		// 3. メッセージ種別を取得し、4. 許可リストを検証
+		messageType, ok := data["type"].(string)
+		if !ok || !isAllowedClientMessageType(messageType) {
+			continue
+		}
+
+		// 5. ロールに基づく権限を検証
+		if !canSendMessage(role, msg) {
+			continue
+		}
+
+		// 6. サーバー側でboardIdを設定
 		msgWithBoard, err := addBoardIdToMessage(msg, boardId)
 		if err != nil {
 			log.Printf("Invalid WebSocket message: %v", err)
@@ -211,13 +242,7 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		if !canSendMessage(role, msg) {
-			continue
-		}
-
-		messageType := getMessageType(msg)
-
-		// 状態更新に成功した場合だけ配信する。Undo対象IDはRedis履歴から取得する。
+		// 7. 状態更新に成功した場合だけ配信する。Undo対象IDはRedis履歴から取得する。
 		updated, undoID := updateBoardState(boardId, session.GuestID, []byte(msgWithBoard))
 		if !updated {
 			continue
@@ -226,21 +251,21 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 		if messageType == "undo" && undoID == "" {
 			continue
 		}
-		if messageType != "draw_step" && messageType != "text" && messageType != "clear" && messageType != "undo" {
-			if err := rdb.Publish(ctx, channelName, msgWithBoard).Err(); err != nil {
-				log.Printf("Redis publish error: %v", err)
-			}
-		}
+	}
+}
+
+func isAllowedClientMessageType(msgType string) bool {
+	switch msgType {
+	case "draw_step", "text", "clear", "undo":
+		return true
+	default:
+		return false
 	}
 }
 
 func canSendMessage(role Role, msg []byte) bool {
-	if role == RoleEditor {
-		return true
-	}
-
-	if role != RoleViewer {
-		return true
+	if role != RoleEditor {
+		return false
 	}
 
 	var data map[string]interface{}
@@ -251,13 +276,12 @@ func canSendMessage(role Role, msg []byte) bool {
 		return false
 	}
 
-	msgType, _ := data["type"].(string)
-	switch msgType {
-	case "draw_step", "text", "clear", "undo":
+	msgType, ok := data["type"].(string)
+	if !ok {
 		return false
-	default:
-		return true
 	}
+
+	return isAllowedClientMessageType(msgType)
 }
 
 func removeBoardClient(boardId string, client *wsClient) {
@@ -625,7 +649,7 @@ func updateBoardState(boardId, guestID string, msg []byte) (bool, string) {
 	case "clear":
 		return updateBoardStateInRedis(boardId, msgType, msg, guestID), ""
 	default:
-		return true, ""
+		return false, ""
 	}
 }
 

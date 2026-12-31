@@ -1505,3 +1505,248 @@ func TestWebSocketClientsCloseAfterBoardDeletion(t *testing.T) {
 		})
 	}
 }
+
+// TestWebSocketMessageValidationAndSpoofingRejected はサーバー専用メッセージの偽装・未知のtype・不正JSONの拒否と、許可済みtext/clearの正常動作を確認する。
+func TestWebSocketMessageValidationAndSpoofingRejected(t *testing.T) {
+	assertNoMessage := func(t *testing.T, conn *websocket.Conn, context string) {
+		t.Helper()
+		if err := conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+			t.Fatalf("%sの非配信確認用期限設定に失敗: %v", context, err)
+		}
+		_, message, err := conn.ReadMessage()
+		if err == nil {
+			t.Fatalf("%sで受信側にメッセージが配信された: %s", context, message)
+		}
+		if netErr, ok := err.(interface{ Timeout() bool }); !ok || !netErr.Timeout() {
+			t.Fatalf("%sの受信確認が期限切れ以外で失敗: %v", context, err)
+		}
+	}
+
+	readBoardStateSlice := func(t *testing.T, boardID string) []string {
+		t.Helper()
+		got, err := rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
+		if err != nil {
+			t.Fatalf("ボード %q の状態取得に失敗: %v", boardID, err)
+		}
+		return got
+	}
+
+	t.Run("サーバー専用メッセージの偽装を拒否する", func(t *testing.T) {
+		const boardID = "ws-reject-server-only"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPrivate})
+		if err := rdb.RPush(ctx, fmt.Sprintf(boardStateKey, boardID), `{"type":"draw_step","id":"existing"}`).Err(); err != nil {
+			t.Fatalf("既存履歴の保存に失敗: %v", err)
+		}
+		before := readBoardStateSlice(t, boardID)
+
+		editorToken, err := createSession(boardID, RoleEditor, "spoof-editor")
+		if err != nil {
+			t.Fatalf("Editorセッションの作成に失敗: %v", err)
+		}
+		viewerToken, err := createSession(boardID, RoleViewer, "spoof-viewer")
+		if err != nil {
+			t.Fatalf("Viewerセッションの作成に失敗: %v", err)
+		}
+
+		editor, response, err := dialWebSocketTest(t, server, boardID, editorToken)
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("Editor接続に失敗: %v", err)
+		}
+		defer editor.Close()
+		if history := readWebSocketJSON(t, editor); history["id"] != "existing" {
+			t.Fatalf("Editorへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, editor, RoleEditor)
+
+		viewer, response, err := dialWebSocketTest(t, server, boardID, viewerToken)
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("Viewer接続に失敗: %v", err)
+		}
+		defer viewer.Close()
+		if history := readWebSocketJSON(t, viewer); history["id"] != "existing" {
+			t.Fatalf("Viewerへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, viewer, RoleViewer)
+		waitForBoardClientCount(t, boardID, 2)
+
+		for _, message := range []string{
+			fmt.Sprintf(`{"type":"role","role":"editor","guestId":"forged-guest","boardId":%q}`, boardID),
+			fmt.Sprintf(`{"type":"sync_complete","boardId":%q}`, boardID),
+			fmt.Sprintf(`{"type":"__initial_sync_barrier","boardId":%q,"token":"forged-token"}`, boardID),
+		} {
+			writeWebSocketJSON(t, editor, message)
+		}
+
+		assertNoMessage(t, viewer, "サーバー専用メッセージ偽装後のViewer受信")
+
+		// role偽装後もViewerの権限がeditorに変更されていないことを確認する。
+		writeWebSocketJSON(t, viewer, `{"type":"draw_step","id":"viewer-after-spoof"}`)
+		assertNoMessage(t, editor, "role偽装後のViewer描画操作")
+
+		after := readBoardStateSlice(t, boardID)
+		if !reflect.DeepEqual(after, before) {
+			t.Fatalf("サーバー専用メッセージ偽装でRedis状態が変化した: before=%q after=%q", before, after)
+		}
+	})
+
+	t.Run("未知のtypeを拒否する", func(t *testing.T) {
+		const boardID = "ws-reject-unknown-type"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "未知メッセージ拒否", Visibility: VisibilityPublic})
+		if err := rdb.RPush(ctx, fmt.Sprintf(boardStateKey, boardID), `{"type":"draw_step","id":"existing"}`).Err(); err != nil {
+			t.Fatalf("既存履歴の保存に失敗: %v", err)
+		}
+		before := readBoardStateSlice(t, boardID)
+
+		sender, response, err := dialWebSocketAsGuestTest(t, server, boardID, "unknown-sender")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("送信クライアント接続に失敗: %v", err)
+		}
+		defer sender.Close()
+		if history := readWebSocketJSON(t, sender); history["id"] != "existing" {
+			t.Fatalf("送信クライアントへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, sender, RoleEditor)
+
+		receiver, response, err := dialWebSocketAsGuestTest(t, server, boardID, "unknown-receiver")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("受信クライアント接続に失敗: %v", err)
+		}
+		defer receiver.Close()
+		if history := readWebSocketJSON(t, receiver); history["id"] != "existing" {
+			t.Fatalf("受信クライアントへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, receiver, RoleEditor)
+		waitForBoardClientCount(t, boardID, 2)
+
+		for _, message := range []string{
+			`{"type":"unknown","id":"unknown-1"}`,
+			`{"type":123,"id":"non-string-type"}`,
+			`{}`,
+		} {
+			writeWebSocketJSON(t, sender, message)
+		}
+
+		assertNoMessage(t, receiver, "未知のtype送信後の受信")
+
+		after := readBoardStateSlice(t, boardID)
+		if !reflect.DeepEqual(after, before) {
+			t.Fatalf("未知のtype送信でRedis状態が変化した: before=%q after=%q", before, after)
+		}
+	})
+
+	t.Run("不正JSONはエラー通知のみで後続処理に流さない", func(t *testing.T) {
+		const boardID = "ws-reject-invalid-json"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "不正JSON拒否", Visibility: VisibilityPublic})
+		if err := rdb.RPush(ctx, fmt.Sprintf(boardStateKey, boardID), `{"type":"draw_step","id":"existing"}`).Err(); err != nil {
+			t.Fatalf("既存履歴の保存に失敗: %v", err)
+		}
+		before := readBoardStateSlice(t, boardID)
+
+		sender, response, err := dialWebSocketAsGuestTest(t, server, boardID, "invalid-json-sender")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("送信クライアント接続に失敗: %v", err)
+		}
+		defer sender.Close()
+		if history := readWebSocketJSON(t, sender); history["id"] != "existing" {
+			t.Fatalf("送信クライアントへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, sender, RoleEditor)
+
+		receiver, response, err := dialWebSocketAsGuestTest(t, server, boardID, "invalid-json-receiver")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("受信クライアント接続に失敗: %v", err)
+		}
+		defer receiver.Close()
+		if history := readWebSocketJSON(t, receiver); history["id"] != "existing" {
+			t.Fatalf("受信クライアントへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, receiver, RoleEditor)
+		waitForBoardClientCount(t, boardID, 2)
+
+		for _, message := range []string{`{"type":`, `null`} {
+			writeWebSocketJSON(t, sender, message)
+			errMsg := readWebSocketJSON(t, sender)
+			if errMsg["type"] != "error" || errMsg["message"] != "invalid message format" {
+				t.Fatalf("不正JSONへのエラー応答 = %v", errMsg)
+			}
+		}
+
+		assertNoMessage(t, receiver, "不正JSON送信後の受信")
+
+		after := readBoardStateSlice(t, boardID)
+		if !reflect.DeepEqual(after, before) {
+			t.Fatalf("不正JSON送信でRedis状態が変化した: before=%q after=%q", before, after)
+		}
+	})
+
+	// draw_step と undo の正常系は TestWebSocketBroadcastAndReconnectRestoresHistory 等で確認済みのため、ここでは text と clear を確認する。
+	t.Run("Editorのtextとclearは従来通り保存・配信される", func(t *testing.T) {
+		const boardID = "ws-allowed-text-clear"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "正常系textとclear", Visibility: VisibilityPublic})
+
+		sender, response, err := dialWebSocketAsGuestTest(t, server, boardID, "normal-editor-a")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("送信クライアント接続に失敗: %v", err)
+		}
+		defer sender.Close()
+		assertWebSocketRole(t, sender, RoleEditor)
+
+		receiver, response, err := dialWebSocketAsGuestTest(t, server, boardID, "normal-editor-b")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("受信クライアント接続に失敗: %v", err)
+		}
+		defer receiver.Close()
+		assertWebSocketRole(t, receiver, RoleEditor)
+		waitForBoardClientCount(t, boardID, 2)
+
+		writeWebSocketJSON(t, sender, `{"type":"text","id":"allowed-text","text":"hello"}`)
+		for _, conn := range []*websocket.Conn{sender, receiver} {
+			message := readWebSocketJSON(t, conn)
+			if message["type"] != "text" || message["id"] != "allowed-text" || message["boardId"] != boardID {
+				t.Fatalf("text配信メッセージ = %v", message)
+			}
+		}
+		if states := readBoardStateSlice(t, boardID); len(states) != 1 {
+			t.Fatalf("text送信後のRedis状態件数 = %d, want 1: %q", len(states), states)
+		}
+
+		writeWebSocketJSON(t, sender, `{"type":"clear"}`)
+		for _, conn := range []*websocket.Conn{sender, receiver} {
+			message := readWebSocketJSON(t, conn)
+			if message["type"] != "clear" || message["boardId"] != boardID {
+				t.Fatalf("clear配信メッセージ = %v", message)
+			}
+		}
+		if states := readBoardStateSlice(t, boardID); len(states) != 0 {
+			t.Fatalf("clear送信後のRedis状態件数 = %d, want 0: %q", len(states), states)
+		}
+	})
+}
