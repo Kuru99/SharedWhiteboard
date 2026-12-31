@@ -38,6 +38,39 @@ const formatUpdatedAt = (value: unknown): string => {
   }).format(date);
 };
 
+const copyTextToClipboard = async (text: string): Promise<boolean> => {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Clipboard API が失敗した場合は execCommand フォールバックを試す
+    }
+  }
+
+  let textarea: HTMLTextAreaElement | null = null;
+  try {
+    textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    if (typeof document.execCommand !== 'function') return false;
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    if (textarea && textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+};
+
 const BoardSelector: React.FC<BoardSelectorProps> = ({
   selectedBoardId,
   guestId,
@@ -50,6 +83,11 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
   const [newBoardTitle, setNewBoardTitle] = useState('');
   const [newBoardVisibility, setNewBoardVisibility] = useState<'public' | 'private'>('public');
   const [loading, setLoading] = useState(false);
+  const [isCopyingPassword, setIsCopyingPassword] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   // 作成直後のパスワード表示
   const [createdBoardInfo, setCreatedBoardInfo] = useState<{
     title: string;
@@ -83,11 +121,12 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
 
   const handleCreateBoard = async () => {
     if (!newBoardTitle.trim()) {
-      alert('ボード名を入力してください');
+      setFeedback({ type: 'error', message: 'ボード名を入力してください。' });
       return;
     }
 
     setLoading(true);
+    setFeedback(null);
     try {
       const apiHost = getApiHost();
       const response = await fetch(`${apiHost}/api/boards/create`, {
@@ -134,19 +173,26 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
       } else {
         const errorText = await response.text();
         console.error('Create board failed:', response.status, errorText);
-        alert(`ボード作成に失敗しました。(${response.status}: ${errorText})`);
+        setFeedback({
+          type: 'error',
+          message: 'ボードを作成できませんでした。時間をおいてもう一度お試しください。',
+        });
       }
     } catch (error) {
       console.error('Failed to create board:', error);
-      alert('ボード作成に失敗しました');
+      setFeedback({
+        type: 'error',
+        message: '通信エラーが発生しました。接続状態を確認してもう一度お試しください。',
+      });
     } finally {
       setLoading(false);
     }
   };
 
-  const handleDeleteBoard = async (boardId: string) => {
-    if (!confirm('このボードを削除してもよろしいですか？')) return;
+  const handleDeleteBoard = async (boardId: string, boardTitle: string) => {
+    if (!confirm(`「${boardTitle}」を削除します。この操作は取り消せません。よろしいですか？`)) return;
 
+    setFeedback(null);
     try {
       const apiHost = getApiHost();
       const response = await fetch(`${apiHost}/api/boards/delete`, {
@@ -170,31 +216,53 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
             onBoardSelect('');
           }
         }
+        setFeedback({
+          type: 'success',
+          message: `「${boardTitle}」を削除しました。`,
+        });
       } else {
         const errorText = await response.text();
-        alert(
-          `ボード削除に失敗しました。あなたはこのボードの作成者ではありません。 (${response.status}: ${errorText})`
-        );
+        console.error('Delete board failed:', response.status, errorText);
+        if (response.status === 401 || response.status === 403) {
+          setFeedback({
+            type: 'error',
+            message: 'このボードを削除する権限がありません。作成者のみ削除できます。',
+          });
+        } else {
+          setFeedback({
+            type: 'error',
+            message: 'ボードを削除できませんでした。時間をおいてもう一度お試しください。',
+          });
+        }
       }
     } catch (error) {
       console.error('Failed to delete board:', error);
-      alert('ボード削除に失敗しました');
+      setFeedback({
+        type: 'error',
+        message: '通信エラーが発生しました。接続状態を確認してもう一度お試しください。',
+      });
     }
   };
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text).then(() => {
-      alert('コピーしました！');
-    }).catch(() => {
-      // フォールバック
-      const el = document.createElement('textarea');
-      el.value = text;
-      document.body.appendChild(el);
-      el.select();
-      document.execCommand('copy');
-      document.body.removeChild(el);
-      alert('コピーしました！');
-    });
+  const copyToClipboard = async (text: string, label: '編集用パスワード' | '閲覧用パスワード') => {
+    if (isCopyingPassword) return;
+    setIsCopyingPassword(true);
+    try {
+      const succeeded = await copyTextToClipboard(text);
+      if (succeeded) {
+        setFeedback({
+          type: 'success',
+          message: `${label}をコピーしました。`,
+        });
+      } else {
+        setFeedback({
+          type: 'error',
+          message: `${label}をコピーできませんでした。手動でコピーしてください。`,
+        });
+      }
+    } finally {
+      setIsCopyingPassword(false);
+    }
   };
 
   return (
@@ -203,11 +271,28 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
         <h2>ホワイトボード</h2>
         <button
           className="btn-new-board"
-          onClick={() => { setShowCreateForm(!showCreateForm); setCreatedBoardInfo(null); }}
+          onClick={() => {
+            setShowCreateForm(!showCreateForm);
+            setCreatedBoardInfo(null);
+            setFeedback(null);
+          }}
         >
           ＋ 新規作成
         </button>
       </div>
+
+      {feedback && (
+        <div
+          className={`board-feedback board-feedback--${feedback.type}`}
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+          aria-live={feedback.type === 'error' ? 'assertive' : 'polite'}
+        >
+          <span className="board-feedback-prefix">
+            {feedback.type === 'error' ? 'エラー：' : '完了：'}
+          </span>
+          <span className="board-feedback-message">{feedback.message}</span>
+        </div>
+      )}
 
       {/* 作成完了後のパスワード表示 */}
       {createdBoardInfo && (
@@ -222,7 +307,8 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
             <button
               type="button"
               className="copy-btn"
-              onClick={() => copyToClipboard(createdBoardInfo.edit_password)}
+              onClick={() => copyToClipboard(createdBoardInfo.edit_password, '編集用パスワード')}
+              disabled={isCopyingPassword}
             >
               コピー
             </button>
@@ -233,7 +319,8 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
             <button
               type="button"
               className="copy-btn"
-              onClick={() => copyToClipboard(createdBoardInfo.view_password)}
+              onClick={() => copyToClipboard(createdBoardInfo.view_password, '閲覧用パスワード')}
+              disabled={isCopyingPassword}
             >
               コピー
             </button>
@@ -299,7 +386,15 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
             <button type="button" onClick={handleCreateBoard} disabled={loading}>
               {loading ? '作成中...' : '作成'}
             </button>
-            <button type="button" onClick={() => setShowCreateForm(false)}>キャンセル</button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCreateForm(false);
+                setFeedback(null);
+              }}
+            >
+              キャンセル
+            </button>
           </div>
         </div>
       )}
@@ -338,7 +433,7 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
                 className="btn-delete"
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleDeleteBoard(board.id);
+                  handleDeleteBoard(board.id, board.title);
                 }}
                 aria-label={`「${board.title}」を削除`}
                 title="削除"

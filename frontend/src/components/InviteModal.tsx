@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button, Input, Modal } from './ui';
 import './InviteModal.css';
 
@@ -15,11 +15,55 @@ const getApiHost = () => {
   return `${protocol}//${window.location.hostname}:8000`;
 };
 
+const copyTextToClipboard = async (text: string): Promise<boolean> => {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Clipboard API が失敗した場合は execCommand フォールバックを試す
+    }
+  }
+
+  let textarea: HTMLTextAreaElement | null = null;
+  try {
+    textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    if (typeof document.execCommand !== 'function') return false;
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    if (textarea && textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+};
+
 const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose }) => {
   const [editorLink, setEditorLink] = useState('');
   const [viewerLink, setViewerLink] = useState('');
   const [loading, setLoading] = useState(false);
-  const [copied, setCopied] = useState<string | null>(null);
+  const [copied, setCopied] = useState<'editor' | 'viewer' | null>(null);
+  const [copyingRole, setCopyingRole] = useState<'editor' | 'viewer' | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   const generateInvite = async (role: 'editor' | 'viewer') => {
     setLoading(true);
@@ -49,17 +93,30 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
     }
   };
 
-  const copyLink = (text: string, key: string) => {
-    navigator.clipboard.writeText(text).catch(() => {
-      const el = document.createElement('textarea');
-      el.value = text;
-      document.body.appendChild(el);
-      el.select();
-      document.execCommand('copy');
-      document.body.removeChild(el);
-    });
-    setCopied(key);
-    setTimeout(() => setCopied(null), 2000);
+  const copyLink = async (text: string, key: 'editor' | 'viewer') => {
+    if (copyingRole !== null) return;
+    setCopyingRole(key);
+    setCopyError(null);
+    const roleLabel = key === 'editor' ? '編集者用招待リンク' : '閲覧者用招待リンク';
+
+    try {
+      const succeeded = await copyTextToClipboard(text);
+      if (succeeded) {
+        if (copiedTimerRef.current !== null) {
+          window.clearTimeout(copiedTimerRef.current);
+        }
+        setCopied(key);
+        copiedTimerRef.current = window.setTimeout(() => {
+          setCopied(null);
+          copiedTimerRef.current = null;
+        }, 2000);
+      } else {
+        setCopied((current) => (current === key ? null : current));
+        setCopyError(`${roleLabel}をコピーできませんでした。手動でコピーしてください。`);
+      }
+    } finally {
+      setCopyingRole(null);
+    }
   };
 
   return (
@@ -82,6 +139,19 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
         招待リンクを生成して相手に送ることで、プライベートボードに参加させることができます。
       </p>
 
+      {copyError && (
+        <p className="invite-feedback invite-feedback--error" role="alert" aria-live="assertive">
+          <span className="invite-feedback-prefix">エラー：</span>
+          <span>{copyError}</span>
+        </p>
+      )}
+      {!copyError && copied && (
+        <p className="invite-feedback invite-feedback--success" role="status" aria-live="polite">
+          <span className="invite-feedback-prefix">完了：</span>
+          <span>{copied === 'editor' ? '編集者用招待リンク' : '閲覧者用招待リンク'}をコピーしました。</span>
+        </p>
+      )}
+
       {/* 編集者招待 */}
       <section className="invite-section invite-section--editor">
         <div className="invite-role-header">
@@ -102,6 +172,7 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
               size="sm"
               className={`copy-link-btn ${copied === 'editor' ? 'copied' : ''}`}
               onClick={() => copyLink(editorLink, 'editor')}
+              disabled={copyingRole !== null}
             >
               {copied === 'editor' ? '✓ コピー済み' : 'コピー'}
             </Button>
@@ -138,6 +209,7 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
               size="sm"
               className={`copy-link-btn ${copied === 'viewer' ? 'copied' : ''}`}
               onClick={() => copyLink(viewerLink, 'viewer')}
+              disabled={copyingRole !== null}
             >
               {copied === 'viewer' ? '✓ コピー済み' : 'コピー'}
             </Button>
