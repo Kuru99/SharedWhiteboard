@@ -152,7 +152,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   // Desktop position is stored from the viewport's bottom edge so a resize does
   // not move a user-placed toolbar relative to the bottom action area.
   const palettePosRef = useRef<{ bottom: number; left: number | null }>({ bottom: 16, left: null });
-  const [, setPalettePositionVersion] = useState(0);
+  const [palettePositionVersion, setPalettePositionVersion] = useState(0);
   const isDraggingRef = useRef(false);
   const dragStartRef = useRef<{ x: number; y: number; startLeft: number | null; startTop: number; pointerId?: number } | null>(null);
   const capturedElementRef = useRef<Element | null>(null);
@@ -218,7 +218,6 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     const updateViewport = () => {
       mobileToolbarRef.current = mediaQuery.matches;
       setIsMobileToolbar(mediaQuery.matches);
-      setSettingsOpen(!mediaQuery.matches);
     };
     updateViewport();
     mediaQuery.addEventListener('change', updateViewport);
@@ -268,20 +267,48 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   }, [isMobileToolbar, paletteScale, mobilePaletteOffset, settingsOpen]);
 
   useEffect(() => {
-    window.requestAnimationFrame(() => {
-      const panel = settingsPanelRef.current;
-      const toolbar = toolbarRef.current;
-      if (!panel || !toolbar || panel.getClientRects().length === 0) return;
-      const rect = panel.getBoundingClientRect();
-      const viewportWidth = getMobileViewportSize().width;
-      const shift = rect.left < MOBILE_TOOLBAR_MARGIN
-        ? MOBILE_TOOLBAR_MARGIN - rect.left
-        : rect.right > viewportWidth - MOBILE_TOOLBAR_MARGIN
-          ? viewportWidth - MOBILE_TOOLBAR_MARGIN - rect.right
-          : 0;
-      toolbar.style.setProperty('--settings-offset-x', `${shift}px`);
-    });
-  }, [isMobileToolbar, paletteScale, mobilePaletteOffset, settingsOpen]);
+    const updateSettingsPanelPosition = () => {
+      window.requestAnimationFrame(() => {
+        const panel = settingsPanelRef.current;
+        const toolbar = toolbarRef.current;
+        if (!panel || !toolbar || panel.getClientRects().length === 0) return;
+
+        const viewport = getMobileViewportSize();
+        const toolbarRect = toolbar.getBoundingClientRect();
+        const gap = 8;
+        const scale = paletteScale > 0 ? paletteScale : 1;
+
+        const spaceAbove = Math.max(0, toolbarRect.top - MOBILE_TOOLBAR_MARGIN - gap);
+        const spaceBelow = Math.max(0, viewport.height - toolbarRect.bottom - MOBILE_TOOLBAR_MARGIN - gap);
+        const naturalHeight = panel.scrollHeight * scale;
+        const placeBelow = naturalHeight > spaceAbove && spaceBelow > spaceAbove;
+        const availableSpace = placeBelow ? spaceBelow : spaceAbove;
+        const maxHeight = Math.max(48, Math.floor(availableSpace / scale));
+
+        panel.dataset.placement = placeBelow ? 'bottom' : 'top';
+        toolbar.style.setProperty('--settings-max-height', `${maxHeight}px`);
+
+        const panelRect = panel.getBoundingClientRect();
+        const currentShift = parseFloat(toolbar.style.getPropertyValue('--settings-offset-x')) || 0;
+        const unshiftedLeft = panelRect.left - currentShift;
+        const unshiftedRight = panelRect.right - currentShift;
+        const shift = unshiftedLeft < MOBILE_TOOLBAR_MARGIN
+          ? MOBILE_TOOLBAR_MARGIN - unshiftedLeft
+          : unshiftedRight > viewport.width - MOBILE_TOOLBAR_MARGIN
+            ? viewport.width - MOBILE_TOOLBAR_MARGIN - unshiftedRight
+            : 0;
+        toolbar.style.setProperty('--settings-offset-x', `${shift}px`);
+      });
+    };
+
+    window.addEventListener('resize', updateSettingsPanelPosition);
+    window.visualViewport?.addEventListener('resize', updateSettingsPanelPosition);
+    updateSettingsPanelPosition();
+    return () => {
+      window.removeEventListener('resize', updateSettingsPanelPosition);
+      window.visualViewport?.removeEventListener('resize', updateSettingsPanelPosition);
+    };
+  }, [isMobileToolbar, paletteScale, mobilePaletteOffset, settingsOpen, palettePositionVersion, tool]);
 
   const startPaletteDrag = (e: React.PointerEvent) => {
     const clientX = e.clientX;
@@ -1837,12 +1864,18 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         }
         .toolbar-settings {
           position: absolute;
+          top: auto;
           left: 50%;
           bottom: calc(100% + 8px);
           display: flex;
           width: max-content;
           max-width: calc(100vw - 16px);
+          max-height: calc(100vh - 96px);
+          max-height: var(--settings-max-height, calc(100dvh - 96px));
           overflow-x: auto;
+          overflow-y: auto;
+          overscroll-behavior: contain;
+          touch-action: pan-x pan-y;
           flex-wrap: nowrap;
           padding: 6px;
           border: 1px solid var(--color-border);
@@ -1851,6 +1884,10 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
           box-shadow: var(--shadow-md);
           transform: translateX(calc(-50% + var(--settings-offset-x, 0px)));
           scrollbar-width: none;
+        }
+        .toolbar-settings[data-placement="bottom"] {
+          top: calc(100% + 8px);
+          bottom: auto;
         }
         .toolbar[data-settings-open="false"] .toolbar-settings { display: none; }
         .settings-group { flex: 0 0 auto; }

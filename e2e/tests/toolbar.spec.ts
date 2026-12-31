@@ -231,3 +231,87 @@ test('does not render editing toolbar for a viewer session', async ({ page }) =>
     await viewerContext.close();
   }
 });
+
+const SETTINGS_HEIGHT_VIEWPORTS = [
+  { width: 844, height: 390, label: 'landscape-phone' },
+  { width: 667, height: 375, label: 'small-landscape' },
+  { width: 390, height: 844, label: 'portrait-phone' },
+  { width: 320, height: 700, label: 'small-portrait' },
+] as const;
+
+async function expectSettingsPanelAndToolbarFit(page: import('@playwright/test').Page): Promise<void> {
+  const toolbar = page.locator('.toolbar');
+  const settingsPanel = page.locator('.toolbar-settings');
+  await expect(toolbar).toBeVisible();
+  await expect(settingsPanel).toBeVisible();
+  await expectToolbarWithinViewport(page);
+
+  const metrics = await page.evaluate(() => {
+    const toolbarEl = document.querySelector<HTMLElement>('.toolbar');
+    const panelEl = document.querySelector<HTMLElement>('.toolbar-settings');
+    if (!toolbarEl || !panelEl) return null;
+    const tRect = toolbarEl.getBoundingClientRect();
+    const pRect = panelEl.getBoundingClientRect();
+    const pStyle = getComputedStyle(panelEl);
+    const overlapsVertically = pRect.top < tRect.bottom - 1 && pRect.bottom > tRect.top + 1;
+    const overlapsHorizontally = pRect.left < tRect.right - 1 && pRect.right > tRect.left + 1;
+    return {
+      panel: { left: pRect.left, top: pRect.top, right: pRect.right, bottom: pRect.bottom },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      overlapsToolbar: overlapsVertically && overlapsHorizontally,
+      overflowY: pStyle.overflowY,
+      overflowX: pStyle.overflowX,
+    };
+  });
+
+  expect(metrics).not.toBeNull();
+  if (!metrics) return;
+  expect(metrics.panel.left).toBeGreaterThanOrEqual(-1);
+  expect(metrics.panel.top).toBeGreaterThanOrEqual(-1);
+  expect(metrics.panel.right).toBeLessThanOrEqual(metrics.viewport.width + 1);
+  expect(metrics.panel.bottom).toBeLessThanOrEqual(metrics.viewport.height + 1);
+  expect(metrics.overlapsToolbar).toBe(false);
+  expect(['auto', 'scroll']).toContain(metrics.overflowY);
+  expect(['auto', 'scroll']).toContain(metrics.overflowX);
+}
+
+for (const viewport of SETTINGS_HEIGHT_VIEWPORTS) {
+  test(`keeps settings panel and toolbar usable at ${viewport.width}x${viewport.height} (${viewport.label})`, async ({ page }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await createPublicBoard(page, `E2E settings height ${viewport.width}x${viewport.height} ${Date.now()}`);
+
+    const toolbar = page.locator('.toolbar');
+    const settingsToggle = page.locator('.settings-toggle');
+    const settingsPanel = page.locator('.toolbar-settings');
+
+    const initialHeight = await toolbar.evaluate((el) => el.getBoundingClientRect().height);
+    if ((await settingsToggle.getAttribute('aria-expanded')) === 'false') {
+      await settingsToggle.click();
+    }
+    await expect(settingsToggle).toHaveAttribute('aria-expanded', 'true');
+    await expectSettingsPanelAndToolbarFit(page);
+    expect(await toolbar.evaluate((el) => el.getBoundingClientRect().height)).toBe(initialHeight);
+
+    const colorButton = settingsPanel.locator('button[aria-label="色 #eb4d4b"]');
+    await colorButton.click();
+    await expect(colorButton).toHaveAttribute('aria-pressed', 'true');
+
+    await settingsToggle.click();
+    await expect(settingsToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(settingsPanel).toBeHidden();
+    expect(await toolbar.evaluate((el) => el.getBoundingClientRect().height)).toBe(initialHeight);
+  });
+}
+
+test('preserves settings open state and keeps panel inside viewport when rotating from landscape to portrait', async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await createPublicBoard(page, `E2E settings rotate ${Date.now()}`);
+
+  const settingsToggle = page.locator('.settings-toggle');
+  await expect(settingsToggle).toHaveAttribute('aria-expanded', 'true');
+  await expectSettingsPanelAndToolbarFit(page);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(settingsToggle).toHaveAttribute('aria-expanded', 'true');
+  await expectSettingsPanelAndToolbarFit(page);
+});
