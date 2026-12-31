@@ -1,0 +1,233 @@
+import { expect, Locator, Page, test, TestInfo } from '@playwright/test';
+import { createPublicBoard } from './helpers';
+
+const VIEWPORTS = [
+  { width: 1280, height: 900, label: 'desktop' },
+  { width: 768, height: 900, label: 'tablet' },
+  { width: 375, height: 900, label: 'mobile' },
+] as const;
+
+const SIDEBAR_LABEL = 'ホワイトボード一覧の表示切替';
+
+interface LayoutBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function boxesOverlap(first: LayoutBox, second: LayoutBox): boolean {
+  return first.x < second.x + second.width &&
+    first.x + first.width > second.x &&
+    first.y < second.y + second.height &&
+    first.y + first.height > second.y;
+}
+
+async function expectWithinViewport(page: Page, locator: Locator): Promise<void> {
+  const box = await locator.boundingBox();
+  const viewport = page.viewportSize();
+  expect(box, `${await locator.toString()} should have a bounding box`).not.toBeNull();
+  expect(viewport).not.toBeNull();
+  if (!box || !viewport) return;
+
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width + 1);
+  expect(box.y + box.height).toBeLessThanOrEqual(viewport.height + 1);
+}
+
+async function expectNoHorizontalOverflow(page: Page): Promise<void> {
+  const dimensions = await page.evaluate(() => ({
+    documentWidth: document.documentElement.scrollWidth,
+    documentClientWidth: document.documentElement.clientWidth,
+    bodyWidth: document.body.scrollWidth,
+    bodyClientWidth: document.body.clientWidth,
+  }));
+
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(dimensions.documentClientWidth + 1);
+  expect(dimensions.bodyWidth).toBeLessThanOrEqual(dimensions.bodyClientWidth + 1);
+}
+
+async function expectHeaderLayout(page: Page): Promise<void> {
+  const header = page.getByRole('banner');
+  await expect(header).toBeVisible();
+  await expectWithinViewport(page, header);
+
+  const headerElements = await header.locator('.header-left > *, .header-actions > *:visible').evaluateAll((elements) =>
+    elements.map((element) => {
+      const box = element.getBoundingClientRect();
+      return { x: box.x, y: box.y, width: box.width, height: box.height };
+    }),
+  );
+  for (let firstIndex = 0; firstIndex < headerElements.length; firstIndex += 1) {
+    for (let secondIndex = firstIndex + 1; secondIndex < headerElements.length; secondIndex += 1) {
+      expect(
+        boxesOverlap(headerElements[firstIndex], headerElements[secondIndex]),
+        `header elements ${firstIndex} and ${secondIndex} should not overlap`,
+      ).toBe(false);
+    }
+  }
+
+  for (const button of await header.locator('button:visible').all()) {
+    await expectWithinViewport(page, button);
+  }
+  await expectNoHorizontalOverflow(page);
+}
+
+async function attachScreenshot(page: Page, testInfo: TestInfo, name: string): Promise<void> {
+  await testInfo.attach(name, {
+    body: await page.screenshot(),
+    contentType: 'image/png',
+  });
+}
+
+async function clickSidebarBackdrop(page: Page): Promise<void> {
+  const viewport = page.viewportSize();
+  if (!viewport) throw new Error('Viewport size is unavailable');
+  await page.locator('.sidebar-backdrop').click({ position: { x: viewport.width - 10, y: 10 } });
+}
+
+async function expectBoardListFits(page: Page, title: string): Promise<void> {
+  const sidebar = page.locator('aside.sidebar');
+  const boardItem = sidebar.locator('.board-item').filter({ hasText: title }).first();
+  const boardTitle = boardItem.locator('.board-title');
+  const deleteButton = boardItem.locator('.btn-delete');
+
+  await expect(sidebar).toHaveClass(/open/);
+  await expect(boardItem).toBeVisible();
+  await expect(boardTitle).toHaveText(title);
+  await expect(deleteButton).toBeEnabled();
+  await expectWithinViewport(page, sidebar);
+  await expectWithinViewport(page, boardItem);
+  await expectWithinViewport(page, boardTitle);
+  await expectWithinViewport(page, deleteButton);
+
+  const listDimensions = await sidebar.evaluate((element) => ({
+    scrollWidth: element.scrollWidth,
+    clientWidth: element.clientWidth,
+  }));
+  expect(listDimensions.scrollWidth).toBeLessThanOrEqual(listDimensions.clientWidth + 1);
+
+  const itemDimensions = await boardItem.evaluate((element) => ({
+    scrollWidth: element.scrollWidth,
+    clientWidth: element.clientWidth,
+  }));
+  expect(itemDimensions.scrollWidth).toBeLessThanOrEqual(itemDimensions.clientWidth + 1);
+}
+
+async function createPrivateBoard(page: Page, title: string): Promise<void> {
+  await page.goto('/');
+  await page.getByRole('button', { name: SIDEBAR_LABEL }).click();
+  await page.getByRole('button', { name: /新規作成/ }).click();
+  await page.getByPlaceholder('ボード名を入力...').fill(title);
+  await page.getByRole('button', { name: 'プライベート', exact: true }).click();
+
+  const creation = page.waitForResponse((response) =>
+    response.url().endsWith('/api/boards/create') &&
+    response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: '作成', exact: true }).click();
+  const response = await creation;
+  expect(response.ok()).toBeTruthy();
+
+  await expect(page.getByText('プライベートボードを作成しました')).toBeVisible();
+  await page.getByRole('button', { name: 'ボードを開く →' }).click();
+  await expect(page.locator('canvas')).toBeVisible();
+  await expect(page.getByRole('banner').getByText(title, { exact: true })).toBeVisible();
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`responsive layout remains usable at ${viewport.width}px (${viewport.label})`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await page.goto('/');
+
+    const sidebar = page.locator('aside.sidebar');
+    const main = page.locator('.main-content > main');
+    const sidebarToggle = page.getByRole('button', { name: SIDEBAR_LABEL });
+    const longTitle = `E2E responsive board ${Date.now()} ${'長いボード名'.repeat(16)}`;
+
+    await expectHeaderLayout(page);
+    await expect(sidebarToggle).toHaveAttribute('aria-expanded', 'false');
+    await attachScreenshot(page, testInfo, `home-${viewport.width}`);
+
+    const closedMainBox = await main.boundingBox();
+    expect(closedMainBox).not.toBeNull();
+    await sidebarToggle.click();
+    await expect(sidebar).toHaveClass(/open/);
+    await expect(sidebarToggle).toHaveAttribute('aria-expanded', 'true');
+    if (viewport.width > 900) {
+      const openMainBox = await main.boundingBox();
+      expect(openMainBox).not.toBeNull();
+      if (closedMainBox && openMainBox) {
+        await expect.poll(async () => (await main.boundingBox())?.width ?? 0)
+          .toBeLessThan(closedMainBox.width);
+      }
+    } else {
+      await expect(page.locator('.sidebar-backdrop')).toBeVisible();
+      await expectWithinViewport(page, page.locator('.sidebar-backdrop'));
+      await clickSidebarBackdrop(page);
+      await expect(sidebar).toHaveClass(/closed/);
+      await expect(page.locator('.sidebar-backdrop')).toHaveCount(0);
+    }
+    if (viewport.width > 900) {
+      await sidebarToggle.click();
+      await expect(sidebar).toHaveClass(/closed/);
+      if (closedMainBox) {
+        await expect.poll(async () => (await main.boundingBox())?.width ?? 0)
+          .toBeGreaterThanOrEqual(closedMainBox.width - 1);
+      }
+    }
+
+    const boardId = await createPublicBoard(page, longTitle);
+    expect(boardId).not.toBe('');
+    await expect(page.locator('canvas')).toBeVisible();
+    await expectHeaderLayout(page);
+
+    const titleChip = page.locator('.board-title-chip');
+    await expect(titleChip).toHaveText(longTitle);
+    await expectWithinViewport(page, titleChip);
+    const titleChipDimensions = await titleChip.evaluate((element) => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    }));
+    expect(titleChipDimensions.scrollWidth).toBeGreaterThanOrEqual(titleChipDimensions.clientWidth);
+
+    const boardUrlButton = page.getByRole('button', { name: 'ボードのURLをコピー' });
+    await expect(boardUrlButton).toBeVisible();
+    await expect(page.getByRole('button', { name: 'ホーム' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '更新' })).toBeVisible();
+
+    const sidebarIsOpen = await sidebar.evaluate((element) => element.classList.contains('open'));
+    if (!sidebarIsOpen) await sidebarToggle.click();
+    await expectBoardListFits(page, longTitle);
+    await attachScreenshot(page, testInfo, `sidebar-open-${viewport.width}`);
+
+    if (viewport.width <= 900) {
+      await clickSidebarBackdrop(page);
+      await expect(sidebar).toHaveClass(/closed/);
+      await sidebarToggle.click();
+      await expect(sidebar).toHaveClass(/open/);
+      await page.locator('.board-item').filter({ hasText: longTitle }).first().click();
+      await expect(sidebar).toHaveClass(/closed/);
+    } else {
+      await sidebarToggle.click();
+      await expect(sidebar).toHaveClass(/closed/);
+    }
+
+    await expectHeaderLayout(page);
+    await expectNoHorizontalOverflow(page);
+    await attachScreenshot(page, testInfo, `board-open-${viewport.width}`);
+  });
+}
+
+test('header controls expose accessible names including invite', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const title = `E2E responsive private ${Date.now()}`;
+  await createPrivateBoard(page, title);
+
+  await expect(page.getByRole('button', { name: SIDEBAR_LABEL })).toBeVisible();
+  await expect(page.getByRole('button', { name: '招待' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'ホーム' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '更新' })).toBeVisible();
+  await expectHeaderLayout(page);
+});
