@@ -124,21 +124,39 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   const [paletteVisible, setPaletteVisible] = useState(true);
   const [paletteScale, setPaletteScale] = useState(1);
   const [isMovingMode, setIsMovingMode] = useState(false);
+  // 補助設定は従来どおり初期表示し、必要に応じて折りたためる。
+  const [settingsOpen, setSettingsOpen] = useState(true);
+  const [isMobileToolbar, setIsMobileToolbar] = useState(false);
+  const mobileToolbarRef = useRef(false);
+  const mobilePaletteOffsetRef = useRef({ x: 0, y: 0 });
+  const [mobilePaletteOffset, setMobilePaletteOffset] = useState({ x: 0, y: 0 });
   const palettePosRef = useRef<{ top: number; left: number | null }>({ top: 20, left: null });
   const isDraggingRef = useRef(false);
   const dragStartRef = useRef<{ x: number; y: number; startLeft: number | null; startTop: number; pointerId?: number } | null>(null);
   const capturedElementRef = useRef<Element | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    const mediaQuery = window.matchMedia('(max-width: 600px)');
+    const updateViewport = () => {
+      mobileToolbarRef.current = mediaQuery.matches;
+      setIsMobileToolbar(mediaQuery.matches);
+    };
+    updateViewport();
+    mediaQuery.addEventListener('change', updateViewport);
+    return () => mediaQuery.removeEventListener('change', updateViewport);
+  }, []);
+
   const startPaletteDrag = (e: React.PointerEvent) => {
     const clientX = e.clientX;
     const clientY = e.clientY;
     isDraggingRef.current = true;
+    const isMobile = mobileToolbarRef.current;
     dragStartRef.current = {
       x: clientX,
       y: clientY,
-      startLeft: palettePosRef.current.left,
-      startTop: palettePosRef.current.top,
+      startLeft: isMobile ? mobilePaletteOffsetRef.current.x : palettePosRef.current.left,
+      startTop: isMobile ? mobilePaletteOffsetRef.current.y : palettePosRef.current.top,
       pointerId: e.pointerId,
     };
     try {
@@ -181,6 +199,13 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     if (!isDraggingRef.current || !dragStartRef.current) return;
     const dx = e.clientX - dragStartRef.current.x;
     const dy = e.clientY - dragStartRef.current.y;
+    if (mobileToolbarRef.current) {
+      const nextX = (dragStartRef.current.startLeft ?? 0) + dx;
+      const nextY = Math.max(-window.innerHeight + 140, Math.min(80, (dragStartRef.current.startTop ?? 0) + dy));
+      toolbarRef.current?.style.setProperty('--toolbar-offset-x', `${nextX}px`);
+      toolbarRef.current?.style.setProperty('--toolbar-offset-y', `${nextY}px`);
+      return;
+    }
     const newLeft = (dragStartRef.current.startLeft ?? window.innerWidth / 2) + dx;
     const newTop = Math.max(0, dragStartRef.current.startTop + dy);
     // Reactの再レンダリングを回避するため、DOMを直接操作して追従させる
@@ -193,6 +218,33 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   const endPaletteDrag = (e?: PointerEvent) => {
     if (!isDraggingRef.current) return;
     isDraggingRef.current = false;
+    const dragStart = dragStartRef.current;
+    if (mobileToolbarRef.current && dragStart) {
+      let offsetX = dragStart.startLeft ?? 0;
+      let offsetY = dragStart.startTop ?? 0;
+      if (toolbarRef.current) {
+        const styleOffsetX = parseFloat(toolbarRef.current.style.getPropertyValue('--toolbar-offset-x'));
+        const styleOffsetY = parseFloat(toolbarRef.current.style.getPropertyValue('--toolbar-offset-y'));
+        if (!Number.isNaN(styleOffsetX)) offsetX = styleOffsetX;
+        if (!Number.isNaN(styleOffsetY)) offsetY = styleOffsetY;
+      } else if (e) {
+        offsetX += e.clientX - dragStart.x;
+        offsetY += e.clientY - dragStart.y;
+      }
+      mobilePaletteOffsetRef.current = { x: offsetX, y: offsetY };
+      setMobilePaletteOffset(mobilePaletteOffsetRef.current);
+      try {
+        if (capturedElementRef.current && dragStart.pointerId !== undefined && (capturedElementRef.current as any).releasePointerCapture) {
+          (capturedElementRef.current as any).releasePointerCapture(dragStart.pointerId);
+        }
+      } catch (error) {
+        // Pointer capture may already have been released by the browser.
+      }
+      dragStartRef.current = null;
+      capturedElementRef.current = null;
+      savePaletteSettings();
+      return;
+    }
     // compute final position
     let finalLeft: number | null = palettePosRef.current.left;
     let finalTop: number = palettePosRef.current.top;
@@ -250,6 +302,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         scale: paletteScale,
         pos: palettePosRef.current,
         isMovingMode: isMovingMode,
+        mobileOffset: mobilePaletteOffsetRef.current,
       } as any;
       localStorage.setItem(PALETTE_KEY, JSON.stringify(data));
     } catch (e) {
@@ -265,6 +318,10 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         if (typeof d.visible === 'boolean') setPaletteVisible(d.visible);
         if (typeof d.scale === 'number') setPaletteScale(d.scale);
         if (d.pos && typeof d.pos.top === 'number') palettePosRef.current = { top: d.pos.top, left: d.pos.left ?? null };
+        if (d.mobileOffset && typeof d.mobileOffset.x === 'number' && typeof d.mobileOffset.y === 'number') {
+          mobilePaletteOffsetRef.current = { x: d.mobileOffset.x, y: d.mobileOffset.y };
+          setMobilePaletteOffset(mobilePaletteOffsetRef.current);
+        }
         if (typeof d.isMovingMode === 'boolean') setIsMovingMode(d.isMovingMode);
       }
     } catch (e) {
@@ -273,7 +330,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   }, []);
 
   // save on changes
-  useEffect(() => savePaletteSettings(), [paletteVisible, paletteScale, isMovingMode]);
+  useEffect(() => savePaletteSettings(), [paletteVisible, paletteScale, isMovingMode, mobilePaletteOffset]);
 
 
 
@@ -1011,7 +1068,6 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
               className="palette-toggle"
               onClick={() => { setPaletteVisible(true); savePaletteSettings(); }}
               title="ツールを表示"
-              style={{ background: '#2563eb', color: 'white', fontWeight: 'bold', border: 'none' }}
             >
               表示
             </button>
@@ -1021,14 +1077,22 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
           <div
             ref={toolbarRef}
             className="toolbar"
+            data-settings-open={settingsOpen}
+            aria-label="ホワイトボードツールバー"
             style={(() => {
               const pos = palettePosRef.current;
               const style: React.CSSProperties = {};
               if (!paletteVisible) {
                 style.display = 'none';
               }
-              // ensure values include px units when numeric
-              if (pos.left === null) {
+              if (isMobileToolbar) {
+                style.left = '50%';
+                style.top = 'auto';
+                style.bottom = 'max(8px, env(safe-area-inset-bottom))';
+                style.transform = `translate(calc(-50% + var(--toolbar-offset-x, ${mobilePaletteOffset.x}px)), var(--toolbar-offset-y, ${mobilePaletteOffset.y}px)) scale(${paletteScale})`;
+                (style as React.CSSProperties & Record<string, string>)['--toolbar-offset-x'] = `${mobilePaletteOffset.x}px`;
+                (style as React.CSSProperties & Record<string, string>)['--toolbar-offset-y'] = `${mobilePaletteOffset.y}px`;
+              } else if (pos.left === null) {
                 style.left = '50%';
                 style.transform = `translateX(-50%) scale(${paletteScale})`;
                 style.top = typeof pos.top === 'number' ? `${pos.top}px` : (pos.top as any);
@@ -1043,123 +1107,88 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
             })()}
             onPointerDown={(e) => { if (shouldStartDrag(e)) startPaletteDrag(e); }}
           >
-            {/* ボタンのない領域をドラッグすると移動します（ハンドル不要） */}
-            {/* パレット操作（移動モード切替・非表示） */}
-            <div className="tool-group">
-              <button
-                className={`tool-btn ${isMovingMode ? 'active' : ''}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setIsMovingMode((m) => !m);
-                }}
-                title={isMovingMode ? '移動モード: ON（パレットをドラッグ可能）' : '移動モード: OFF（クリックしてON）'}
-                style={{ fontSize: '1.2rem', padding: '0.4rem' }}
-              >
-                <span key={isMovingMode ? 'on' : 'off'}>{isMovingMode ? '🔓' : '🔒'}</span>
-              </button>
-              <button
-                className="tool-btn"
-                onClick={() => { setPaletteVisible(false); savePaletteSettings(); }}
-                title="ツールを非表示"
-                style={{ fontSize: '0.9rem', fontWeight: 'bold', background: '#2563eb', color: 'white' }}
-              >
-                非表示
-              </button>
-            </div>
-
-            <div className="divider" />
-
-            {/* モード選択 */}
-            <div className="tool-group">
-              <button
-                className={`tool-btn ${tool === 'pencil' ? 'active' : ''}`}
-                onClick={() => setTool('pencil')}
-                title="ペン"
-              >
-                ✏️
-              </button>
-              <button
-                className={`tool-btn ${tool === 'eraser' ? 'active' : ''}`}
-                onClick={() => setTool('eraser')}
-                title="消しゴム"
-              >
-                🧽
-              </button>
-              <button
-                className={`tool-btn ${tool === 'text' ? 'active' : ''}`}
-                onClick={() => setTool('text')}
-                title="テキスト入力"
-              >
-                🔤
-              </button>
-            </div>
-
-            <div className="divider" />
-
-            {/* サイズ操作 */}
-            <div className="tool-group">
-              <button className="tool-btn scale-btn" onClick={() => setPaletteScale((s) => Math.max(0.6, s - 0.1))} title="小さく" aria-label="縮小">
-                −
-              </button>
-              <span style={{ fontSize: '0.85rem', color: '#475569' }}>{Math.round(paletteScale * 100)}%</span>
-              <button className="tool-btn scale-btn" onClick={() => setPaletteScale((s) => Math.min(1.6, s + 0.1))} title="大きく" aria-label="拡大">
-                ＋
-              </button>
-            </div>
-
-            <div className="divider" />
-
-            {/* 色選択 (消しゴムモード以外で表示) */}
-            {tool !== 'eraser' && (
-              <div className="tool-group">
-                {colors.map((c) => (
-                  <button
-                    key={c}
-                    className={`color-btn ${color === c ? 'active' : ''}`}
-                    style={{ backgroundColor: c }}
-                    onClick={() => setColor(c)}
-                  />
-                ))}
+            <div className="toolbar-primary">
+              <div className="tool-group toolbar-utility" aria-label="ツールバー操作">
+                <button
+                  className={`tool-btn utility-btn ${isMovingMode ? 'active' : ''}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsMovingMode((m) => !m);
+                  }}
+                  title={isMovingMode ? '移動モード: ON（パレットをドラッグ可能）' : '移動モード: OFF（クリックしてON）'}
+                  aria-label={isMovingMode ? 'ツールバーの移動をロック解除' : 'ツールバーの移動をロック'}
+                  aria-pressed={isMovingMode}
+                >
+                  <span aria-hidden="true">{isMovingMode ? '🔓' : '🔒'}</span>
+                </button>
+                <button
+                  className="tool-btn utility-btn"
+                  onClick={() => { setPaletteVisible(false); savePaletteSettings(); }}
+                  title="ツールを非表示"
+                  aria-label="ツールバーを非表示"
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
               </div>
-            )}
 
-            <div className="divider" />
+              <div className="divider" />
 
-            {/* ペンの太さ / フォントサイズ */}
-            <div className="tool-group">
-              <input
-                type="range"
-                min="2"
-                max="15"
-                value={width}
-                onChange={(e) => setWidth(parseInt(e.target.value))}
-                className="width-slider"
-              />
-              <span className="width-label">{tool === 'text' ? `${width * 5}px` : `${width}px`}</span>
+              <div className="tool-group toolbar-tools" aria-label="描画ツール">
+                <button className={`tool-btn ${tool === 'pencil' ? 'active' : ''}`} onClick={() => setTool('pencil')} title="ペン" aria-label="ペン" aria-pressed={tool === 'pencil'}>
+                  <span aria-hidden="true">✏️</span><span className="tool-label">ペン</span>
+                </button>
+                <button className={`tool-btn ${tool === 'eraser' ? 'active' : ''}`} onClick={() => setTool('eraser')} title="消しゴム" aria-label="消しゴム" aria-pressed={tool === 'eraser'}>
+                  <span aria-hidden="true">🧽</span><span className="tool-label">消しゴム</span>
+                </button>
+                <button className={`tool-btn ${tool === 'text' ? 'active' : ''}`} onClick={() => setTool('text')} title="テキスト入力" aria-label="テキスト入力" aria-pressed={tool === 'text'}>
+                  <span aria-hidden="true">🔤</span><span className="tool-label">テキスト</span>
+                </button>
+              </div>
+
+              <button
+                className={`tool-btn settings-toggle ${settingsOpen ? 'active' : ''}`}
+                onClick={() => setSettingsOpen((open) => !open)}
+                aria-label={settingsOpen ? '描画設定を閉じる' : '描画設定を開く'}
+                aria-expanded={settingsOpen}
+                title="描画設定"
+              >
+                <span aria-hidden="true">⚙</span><span className="tool-label">設定</span>
+              </button>
+
+              <div className="toolbar-actions">
+                <button className="action-btn" onClick={handleUndo} title="元に戻す" aria-label="元に戻す" disabled={!canEdit()}>
+                  <span aria-hidden="true">↩</span><span className="action-label">元に戻す</span>
+                </button>
+                <button className="clear-btn" onClick={handleClear} title="全消去" aria-label="全消去" disabled={!canEdit()}>
+                  <span aria-hidden="true">⌫</span><span className="action-label">全消去</span>
+                </button>
+              </div>
             </div>
 
-            <div className="divider" />
+            <div className="toolbar-settings" aria-label="描画設定">
+              {tool !== 'eraser' && (
+                <div className="tool-group settings-group" aria-label="色">
+                  <span className="settings-label">色</span>
+                  {colors.map((c) => (
+                    <button key={c} className={`color-btn ${color === c ? 'active' : ''}`} style={{ backgroundColor: c }} onClick={() => setColor(c)} aria-label={`色 ${c}`} aria-pressed={color === c} />
+                  ))}
+                </div>
+              )}
 
-            {/* 特殊操作 */}
-            <div className="tool-group">
-              <button
-                className="action-btn"
-                onClick={handleUndo}
-                title="元に戻す"
-                disabled={!canEdit()}
-              >
-                ↩️ 元に戻す
-              </button>
-              <button className="action-btn" onClick={() => setPanOffset({ x: 0, y: 0 })} title="位置リセット">
-                🎯 位置リセット
-              </button>
-              <button
-                className="clear-btn"
-                onClick={handleClear}
-                title="全消去"
-                disabled={!canEdit()}
-              >
-                🗑️ 全消去
+              <div className="tool-group settings-group" aria-label={tool === 'text' ? '文字サイズ' : '線の太さ'}>
+                <label className="settings-label" htmlFor="whiteboard-width">{tool === 'text' ? '文字サイズ' : '太さ'}</label>
+                <input id="whiteboard-width" type="range" min="2" max="15" value={width} onChange={(e) => setWidth(parseInt(e.target.value, 10))} className="width-slider" aria-label={tool === 'text' ? '文字サイズ' : '線の太さ'} />
+                <span className="width-label">{tool === 'text' ? `${width * 5}px` : `${width}px`}</span>
+              </div>
+
+              <div className="tool-group settings-group zoom-controls" aria-label="ツールバーサイズ">
+                <button className="scale-btn" onClick={() => setPaletteScale((s) => Math.max(0.6, s - 0.1))} title="ツールバーを小さく" aria-label="ツールバーを縮小">−</button>
+                <span className="scale-value">{Math.round(paletteScale * 100)}%</span>
+                <button className="scale-btn" onClick={() => setPaletteScale((s) => Math.min(1.6, s + 0.1))} title="ツールバーを大きく" aria-label="ツールバーを拡大">＋</button>
+              </div>
+
+              <button className="action-btn reset-btn" onClick={() => setPanOffset({ x: 0, y: 0 })} title="キャンバス位置をリセット" aria-label="キャンバス位置をリセット">
+                <span aria-hidden="true">⌖</span><span className="action-label">位置リセット</span>
               </button>
             </div>
           </div>
@@ -1250,100 +1279,156 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
           transform: translateX(-50%);
           display: flex;
           align-items: center;
-          gap: 1rem;
-          background: rgba(255, 255, 255, 0.95);
-          backdrop-filter: blur(8px);
-          padding: 0.6rem 1.2rem;
-          border-radius: 50px;
-          border: 1px solid #e2e8f0;
-          box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
+          gap: 0.75rem;
+          max-width: min(calc(100vw - 32px), 920px);
+          padding: 8px 12px;
+          border: 1px solid var(--color-border);
+          border-radius: var(--radius-lg);
+          background: rgb(255 255 255 / 96%);
+          box-shadow: var(--shadow-md);
+          backdrop-filter: blur(12px);
           z-index: 2000;
-          flex-wrap: wrap;
           justify-content: center;
-          max-width: 90%;
           touch-action: none;
+        }
+        .toolbar-primary,
+        .toolbar-settings,
+        .toolbar-actions {
+          display: flex;
+          align-items: center;
+        }
+        .toolbar-primary {
+          gap: 8px;
+          flex: 0 0 auto;
+        }
+        .toolbar-settings {
+          gap: 10px;
+          flex-wrap: wrap;
         }
         .tool-group {
           display: flex;
           align-items: center;
-          gap: 0.4rem;
+          gap: 4px;
+        }
+        .toolbar-tools,
+        .toolbar-utility,
+        .toolbar-actions {
+          flex: 0 0 auto;
+        }
+        .toolbar-actions {
+          gap: 4px;
         }
         .tool-btn {
           background: transparent;
           border: none;
-          font-size: 1.2rem;
-          padding: 0.4rem;
-          border-radius: 8px;
+          min-width: 40px;
+          min-height: 40px;
+          padding: 6px 8px;
+          border-radius: var(--radius-sm);
+          color: var(--color-text-primary);
+          font-size: 1rem;
           cursor: pointer;
-          transition: background 0.2s, transform 0.1s;
+          transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);
         }
         .tool-btn:hover {
-          background: #f1f5f9;
+          background: var(--color-primary-light);
+          color: var(--color-primary);
         }
         .tool-btn.active {
-          background: #e2e8f0;
-          transform: scale(1.05);
+          background: var(--color-primary-light);
+          color: var(--color-primary);
+          box-shadow: inset 0 0 0 1px var(--color-primary);
+        }
+        .tool-label,
+        .action-label {
+          margin-left: 4px;
+          font-size: 0.78rem;
+          font-weight: 600;
+          white-space: nowrap;
         }
         .color-btn {
-          width: 20px;
-          height: 20px;
+          width: 28px;
+          height: 28px;
+          min-width: 28px;
+          min-height: 28px;
           border-radius: 50%;
-          border: 2px solid transparent;
+          border: 2px solid var(--color-surface);
+          box-shadow: 0 0 0 1px var(--color-border);
           cursor: pointer;
-          transition: transform 0.2s;
+          transition: transform var(--transition-fast), box-shadow var(--transition-fast);
         }
         .color-btn:hover {
-          transform: scale(1.2);
+          transform: scale(1.08);
         }
         .color-btn.active {
-          border-color: #475569;
-          transform: scale(1.1);
+          box-shadow: 0 0 0 2px var(--color-primary);
+          transform: scale(1.08);
         }
         .divider {
           width: 1px;
-          height: 20px;
-          background: #cbd5e1;
+          height: 28px;
+          background: var(--color-border);
+        }
+        .settings-group {
+          min-height: 40px;
+          padding: 4px 8px;
+          border: 1px solid var(--color-border);
+          border-radius: var(--radius-sm);
+          background: var(--color-background);
+        }
+        .settings-label,
+        .scale-value {
+          color: var(--color-text-secondary);
+          font-size: 0.72rem;
+          font-weight: 600;
+          white-space: nowrap;
         }
         .width-slider {
-          width: 70px;
+          width: 86px;
           cursor: pointer;
+          accent-color: var(--color-primary);
         }
         .width-label {
+          min-width: 34px;
+          color: var(--color-text-secondary);
           font-size: 0.75rem;
-          color: #64748b;
-          min-width: 30px;
           text-align: center;
         }
         .action-btn {
-          background: #f1f5f9;
-          color: #334155;
-          border: 1px solid #e2e8f0;
-          padding: 0.35rem 0.75rem;
-          border-radius: 20px;
-          font-size: 0.75rem;
+          min-height: 40px;
+          padding: 6px 10px;
+          border: 1px solid var(--color-border);
+          border-radius: var(--radius-sm);
+          background: var(--color-surface);
+          color: var(--color-text-primary);
+          font-size: 0.78rem;
           cursor: pointer;
-          transition: background 0.2s;
+          transition: background-color var(--transition-fast), border-color var(--transition-fast);
         }
         .action-btn:hover {
-          background: #e2e8f0;
+          border-color: var(--color-primary);
+          background: var(--color-primary-light);
         }
         .action-btn:disabled {
           opacity: 0.6;
           cursor: not-allowed;
         }
         .clear-btn {
-          background: #ef4444;
-          color: white;
-          border: none;
-          padding: 0.35rem 0.75rem;
-          border-radius: 20px;
-          font-size: 0.75rem;
+          min-height: 40px;
+          padding: 6px 10px;
+          border: 1px solid var(--color-danger);
+          border-radius: var(--radius-sm);
+          background: var(--color-danger);
+          color: var(--color-surface);
+          font-size: 0.78rem;
           cursor: pointer;
-          transition: background 0.2s;
+          transition: background-color var(--transition-fast), border-color var(--transition-fast);
         }
         .clear-btn:hover {
-          background: #dc2626;
+          background: #c84d4d;
+          border-color: #c84d4d;
         }
+        .clear-btn:disabled { opacity: 0.6; cursor: not-allowed; }
         .text-input-overlay {
           position: absolute;
           z-index: 50;
@@ -1361,41 +1446,97 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
           right: 16px;
           top: 16px;
           z-index: 2100;
-          background: rgba(255,255,255,0.9);
-          border: 1px solid #e2e8f0;
-          padding: 6px 10px;
-          border-radius: 8px;
+          min-height: 40px;
+          padding: 6px 12px;
+          border: 1px solid var(--color-primary);
+          border-radius: var(--radius-sm);
+          background: var(--color-surface);
+          color: var(--color-primary);
+          font-weight: 700;
           cursor: pointer;
         }
-
-        .palette-preview {
-          width: auto;
-          height: auto;
-          background: rgba(255,255,255,0.95);
-          border-radius: 12px;
-          box-shadow: 0 6px 18px rgba(0,0,0,0.12);
-          transition: transform 0.08s linear;
-          padding: 8px;
-          display: inline-block;
-        }
-        /* タッチ向けにボタンを大きめに */
-        .tool-btn, .action-btn, .clear-btn, .color-btn {
-          touch-action: manipulation;
-          min-width: 36px;
-          min-height: 36px;
-          padding: 8px;
-        }
         .scale-btn {
-          background: #2563eb;
-          color: #fff;
-          border: none;
-          padding: 6px 10px;
-          border-radius: 8px;
-          font-weight: 600;
-          box-shadow: 0 2px 6px rgba(37,99,235,0.18);
+          min-width: 32px;
+          min-height: 32px;
+          border: 1px solid var(--color-border);
+          border-radius: 6px;
+          background: var(--color-surface);
+          color: var(--color-text-primary);
+          font-size: 1rem;
+          font-weight: 700;
+          line-height: 1;
+          touch-action: manipulation;
         }
         .scale-btn:hover {
-          background: #1e40af;
+          border-color: var(--color-primary);
+          background: var(--color-primary-light);
+        }
+        .tool-btn, .action-btn, .clear-btn, .color-btn, .scale-btn {
+          touch-action: manipulation;
+        }
+        .toolbar-settings {
+          display: flex;
+        }
+        .toolbar[data-settings-open="false"] .toolbar-settings {
+          display: none;
+        }
+
+        @media (max-width: 900px) {
+          .toolbar {
+            max-width: calc(100vw - 16px);
+          }
+          .tool-label,
+          .action-label {
+            display: none;
+          }
+        }
+
+        @media (max-width: 600px) {
+          .toolbar {
+            position: fixed;
+            top: auto !important;
+            bottom: max(8px, env(safe-area-inset-bottom));
+            width: calc(100vw - 16px);
+            max-width: none;
+            flex-direction: column-reverse;
+            align-items: stretch;
+            gap: 6px;
+            padding: 8px;
+            border-radius: var(--radius-md);
+            transform: translate(calc(-50% + var(--toolbar-offset-x, 0px)), var(--toolbar-offset-y, 0px)) scale(var(--toolbar-scale, 1));
+          }
+          .toolbar-primary {
+            width: 100%;
+            overflow-x: auto;
+            justify-content: flex-start;
+            scrollbar-width: none;
+          }
+          .toolbar-primary::-webkit-scrollbar { display: none; }
+          .toolbar-settings {
+            display: none;
+            width: 100%;
+            padding: 6px;
+            border: 1px solid var(--color-border);
+            border-radius: var(--radius-sm);
+            background: var(--color-background);
+          }
+          .toolbar[data-settings-open="true"] .toolbar-settings {
+            display: flex;
+          }
+          .toolbar[data-settings-open="true"] .toolbar-settings {
+            justify-content: center;
+          }
+          .settings-group {
+            flex: 1 1 auto;
+            justify-content: center;
+          }
+          .toolbar-actions { margin-left: auto; }
+          .toolbar-tools { flex: 0 0 auto; }
+          .divider { height: 24px; }
+          .palette-toggle {
+            right: 8px;
+            top: 8px;
+          }
         }
       `}</style>
     </div>
