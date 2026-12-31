@@ -39,7 +39,7 @@ async function createTouchController(page: Page): Promise<TouchController> {
     },
     close: async () => {
       try {
-        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false, maxTouchPoints: 0 });
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
       } finally {
         await cdp.detach();
       }
