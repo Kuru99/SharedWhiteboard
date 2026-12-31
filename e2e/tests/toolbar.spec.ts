@@ -120,12 +120,16 @@ test('keeps the main toolbar in one row and allows mobile horizontal scrolling',
     clientHeight: element.clientHeight,
     scrollHeight: element.scrollHeight,
     overflowX: getComputedStyle(element).overflowX,
-    childTops: Array.from(element.children).map((child) => Math.round(child.getBoundingClientRect().top)),
+    childCenterYs: Array.from(element.children).map((child) => {
+      const rect = child.getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    }),
   }));
   expect(rowMetrics.overflowX).toBe('auto');
   expect(rowMetrics.scrollWidth).toBeGreaterThan(rowMetrics.clientWidth);
   expect(rowMetrics.scrollHeight).toBe(rowMetrics.clientHeight);
-  expect(new Set(rowMetrics.childTops).size).toBe(1);
+  const centerYRange = Math.max(...rowMetrics.childCenterYs) - Math.min(...rowMetrics.childCenterYs);
+  expect(centerYRange).toBeLessThanOrEqual(2);
 });
 
 test('starts with settings closed on mobile and keeps the toolbar inside the viewport after resize', async ({ page }) => {
