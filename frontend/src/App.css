@@ -372,6 +372,30 @@ main {
   }
 }
 
+@media (min-width: 601px) and (max-width: 900px) {
+  .header-left {
+    min-width: 0;
+  }
+
+  .board-title-chip {
+    /* Reserve only the space left after the menu and brand. */
+    flex: 1 1 0;
+    width: 0;
+  }
+}
+
+@media (max-width: 700px) {
+  /* Keep narrow headers compact while retaining labels for accessibility. */
+  .header-action-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
+
 @media (max-width: 600px) {
   .app-header {
     align-items: flex-start;
@@ -407,15 +431,6 @@ main {
     min-width: 36px;
     min-height: 36px;
     padding: 0 var(--space-2);
-  }
-
-  .header-action-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
   }
 
   .status-indicator {

@@ -3,7 +3,9 @@ import { createPublicBoard } from './helpers';
 
 const VIEWPORTS = [
   { width: 1280, height: 900, label: 'desktop' },
+  { width: 900, height: 900, label: 'tablet-wide' },
   { width: 768, height: 900, label: 'tablet' },
+  { width: 640, height: 900, label: 'tablet-narrow' },
   { width: 375, height: 900, label: 'mobile' },
 ] as const;
 
