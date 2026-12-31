@@ -31,6 +31,14 @@ type BoardElement = LineElement | TextElement;
 
 type Tool = 'pencil' | 'eraser' | 'text';
 type ConnectionStatus = 'connecting' | 'syncing' | 'connected' | 'disconnected' | 'reconnecting';
+type InteractionMode = 'idle' | 'drawing' | 'mouse-panning' | 'touch-panning' | 'blocked';
+
+interface ActivePointer {
+  pointerId: number;
+  pointerType: string;
+  clientX: number;
+  clientY: number;
+}
 
 const colors = ['#000000', '#eb4d4b', '#6ab04c', '#22a6b3', '#be2edd', '#f0932b'];
 const MOBILE_TOOLBAR_BREAKPOINT = 600;
@@ -85,14 +93,20 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   );
 
   // 描画・パン用の内部状態
-  const [isDrawing, setIsDrawing] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const currentLineId = useRef<string | null>(null);
   const lastPos = useRef<Point>({ x: 0, y: 0 });
-  const touchStartPan = useRef({ x: 0, y: 0 });
-  const touchStartMidpoint = useRef<Point>({ x: 0, y: 0 });
+  const interactionModeRef = useRef<InteractionMode>('idle');
+  const activePointersRef = useRef<ActivePointer[]>([]);
+  const activePointerIdRef = useRef<number | null>(null);
+  const endedPointerIdsRef = useRef(new Set<number>());
+  const touchPanStartRef = useRef<Point>({ x: 0, y: 0 });
+  const touchPanOffsetRef = useRef({ x: 0, y: 0 });
+  const touchPanPointerIdsRef = useRef<[number, number] | null>(null);
   const panStartPointer = useRef<Point>({ x: 0, y: 0 });
   const currentUndoId = useRef<string | null>(null);
+  const suppressNextCanvasClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
 
   // RAF描画用Ref（Reactのレンダーサイクルを介さずキャンバスを直接更新）
   const elementsRef = useRef<BoardElement[]>([]);
@@ -430,6 +444,14 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     currentStrokeRef.current = null;
     currentStrokePointsRef.current = [];
     currentUndoId.current = null;
+    activePointersRef.current = [];
+    endedPointerIdsRef.current.clear();
+    activePointerIdRef.current = null;
+    interactionModeRef.current = 'idle';
+    touchPanPointerIdsRef.current = null;
+    if (suppressClickTimerRef.current !== null) window.clearTimeout(suppressClickTimerRef.current);
+    suppressNextCanvasClickRef.current = false;
+    setIsPanning(false);
     socketBoardIdRef.current = boardId;
     setConnectionStatus('connecting');
     syncCompleteReceivedRef.current = false;
@@ -531,8 +553,14 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         currentStrokePointsRef.current = [];
         currentLineId.current = null;
         currentUndoId.current = null;
-        setIsDrawing(false);
         setIsPanning(false);
+        activePointersRef.current = [];
+        endedPointerIdsRef.current.clear();
+        activePointerIdRef.current = null;
+        interactionModeRef.current = 'idle';
+        touchPanPointerIdsRef.current = null;
+        if (suppressClickTimerRef.current !== null) window.clearTimeout(suppressClickTimerRef.current);
+        suppressNextCanvasClickRef.current = false;
         setTextInput(null);
         setTextValue('');
         setConnectionStatus('disconnected');
@@ -616,6 +644,19 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
       socket?.close();
     };
   }, [boardId]);
+
+  useEffect(() => () => {
+    // アンマウント時はcaptureと操作状態を残さない。
+    activePointersRef.current = [];
+    endedPointerIdsRef.current.clear();
+    activePointerIdRef.current = null;
+    interactionModeRef.current = 'idle';
+    touchPanPointerIdsRef.current = null;
+    if (suppressClickTimerRef.current !== null) window.clearTimeout(suppressClickTimerRef.current);
+    suppressNextCanvasClickRef.current = false;
+    currentStrokeRef.current = null;
+    currentStrokePointsRef.current = [];
+  }, []);
 
   // 2a. Refをstateと同期（RAFループから参照するため）
   useEffect(() => { elementsRef.current = elements; }, [elements]);
@@ -753,252 +794,323 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     )));
   };
 
-  // 4. マウス・タッチ操作ハンドラー
-  const handleMouseDown = (e: React.MouseEvent | React.TouchEvent) => {
-    // テキスト入力中は他操作を受け付けない
-    if (textInput) return;
-    // 閲覧者は描画不可
-    if (role === 'viewer') return;
+  // 4. Pointer Eventsによるマウス・タッチ操作
+  const setInteractionMode = (mode: InteractionMode) => {
+    interactionModeRef.current = mode;
+    setIsPanning(mode === 'mouse-panning' || mode === 'touch-panning');
+  };
 
-    const isTouch = 'touches' in e;
+  const updatePanOffset = (next: { x: number; y: number }) => {
+    panOffsetRef.current = next;
+    setPanOffset(next);
+  };
 
-    if (isTouch) {
-      const touchEvent = e as React.TouchEvent;
-      if (touchEvent.touches.length === 2) {
-        // 2本指：画面移動（パン）の開始
-        setIsPanning(true);
-        setIsDrawing(false);
-        const mid = getTouchMidpoint(touchEvent);
-        touchStartMidpoint.current = mid;
-        touchStartPan.current = { ...panOffset };
-        return;
-      }
+  const updateActivePointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const next = {
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      clientX: e.clientX,
+      clientY: e.clientY,
+    };
+    const index = activePointersRef.current.findIndex((pointer) => pointer.pointerId === e.pointerId);
+    if (index === -1) {
+      activePointersRef.current = [...activePointersRef.current, next];
     } else {
-      const mouseEvent = e as React.MouseEvent;
-      if (mouseEvent.button === 1 || mouseEvent.button === 2 || mouseEvent.altKey) {
-        // 中クリック / 右クリック / Alt+ドラッグ でパン
-        e.preventDefault();
-        setIsPanning(true);
-        setIsDrawing(false);
-        panStartPointer.current = getClientCoordinates(e);
-        touchStartPan.current = { ...panOffset };
-        return;
-      }
-    }
-
-    if (!canEdit()) return;
-
-    // 1本指またはマウス：描画のみ（テキスト配置はonClickで処理）
-    if (tool !== 'text') {
-      setIsDrawing(true);
-      const worldPos = getWorldCoordinates(e);
-      lastPos.current = worldPos;
-      const id = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-      const undoId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-      currentLineId.current = id;
-      currentUndoId.current = undoId;
-
-      // 描画中ストロークをRefで初期化（setElements不要）
-      const strokeColor = tool === 'eraser' ? '#ffffff' : color;
-      const strokeWidth = tool === 'eraser' ? width * 4 : width;
-      currentStrokePointsRef.current = [worldPos];
-      currentStrokeRef.current = {
-        id,
-        type: 'line',
-        undoOwner: undoOwnerRef.current,
-        undoId,
-        points: [worldPos],
-        color: strokeColor,
-        width: strokeWidth,
-      };
+      const pointers = [...activePointersRef.current];
+      pointers[index] = next;
+      activePointersRef.current = pointers;
     }
   };
 
-  const handleCanvasClick = (e: React.MouseEvent) => {
-    if (tool !== 'text') return;
-    if (textInput) return; // すでに配置中の場合は何もしない
-    if (role === 'viewer') return; // 閲覧者はテキスト入力不可
-    if (!canEdit()) return;
-
-    const pos = getClientCoordinates(e);
-    const worldPos = getWorldCoordinates(e);
-    setTextInput({
-      x: pos.x,
-      y: pos.y,
-      worldX: worldPos.x,
-      worldY: worldPos.y,
-    });
-    setTextValue('');
+  const capturePointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // The pointer may already have left the document.
+    }
   };
 
-  const handleMouseMove = (e: React.MouseEvent | React.TouchEvent) => {
-    const isTouch = 'touches' in e;
-
-    if (isTouch && isPanning) {
-      // 2本指の画面移動処理
-      const touchEvent = e as React.TouchEvent;
-      if (touchEvent.touches.length === 2) {
-        const mid = getTouchMidpoint(touchEvent);
-        const dx = mid.x - touchStartMidpoint.current.x;
-        const dy = mid.y - touchStartMidpoint.current.y;
-        setPanOffset({
-          x: touchStartPan.current.x + dx,
-          y: touchStartPan.current.y + dy,
-        });
-      }
-      return;
+  const releasePointer = (pointerId: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    try {
+      if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
+    } catch {
+      // Capture may already have been released by the browser.
     }
-
-    if (!isTouch && isPanning) {
-      if ((e as React.MouseEvent).buttons === 0) {
-        setIsPanning(false);
-        return;
-      }
-      const current = getClientCoordinates(e);
-      const dx = current.x - panStartPointer.current.x;
-      const dy = current.y - panStartPointer.current.y;
-      setPanOffset({
-        x: touchStartPan.current.x + dx,
-        y: touchStartPan.current.y + dy,
-      });
-      return;
-    }
-
-    if (!isDrawing) return;
-    if (!canEdit()) {
-      currentStrokeRef.current = null;
-      currentStrokePointsRef.current = [];
-      setIsDrawing(false);
-      return;
-    }
-
-    const worldPos = getWorldCoordinates(e);
-    const lineId = currentLineId.current;
-
-    if (lineId) {
-      const strokeColor = tool === 'eraser' ? '#ffffff' : color;
-      const strokeWidth = tool === 'eraser' ? width * 4 : width;
-      const undoId = currentUndoId.current || lineId;
-
-      // setElements()を呼ばず、Refだけ更新 → RAFループが次フレームで描画
-      const newPoints = [...currentStrokePointsRef.current, worldPos];
-      currentStrokePointsRef.current = newPoints;
-      currentStrokeRef.current = {
-        id: lineId,
-        type: 'line',
-        undoOwner: undoOwnerRef.current,
-        undoId,
-        points: newPoints,
-        color: strokeColor,
-        width: strokeWidth,
-      };
-
-      // WebSocketで送信（ワールド座標をそのまま送信）
-      if (canEdit()) {
-        socketRef.current?.send(
-          JSON.stringify({
-            type: 'draw_step',
-            clientId: clientIdRef.current,
-            connectionId: connectionIdRef.current,
-            id: lineId,
-            undoId,
-            x0: lastPos.current.x,
-            y0: lastPos.current.y,
-            x1: worldPos.x,
-            y1: worldPos.y,
-            color: strokeColor,
-            width: strokeWidth,
-          })
-        );
-      }
-    }
-
-    lastPos.current = worldPos;
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (e.ctrlKey || e.metaKey) return;
-    e.preventDefault();
-    setPanOffset((prev) => ({
-      x: prev.x - e.deltaX,
-      y: prev.y - e.deltaY,
-    }));
+  const getTouchPointers = () => activePointersRef.current.filter((pointer) => pointer.pointerType === 'touch');
+
+  const suppressNextCanvasClick = () => {
+    suppressNextCanvasClickRef.current = true;
+    if (suppressClickTimerRef.current !== null) window.clearTimeout(suppressClickTimerRef.current);
+    suppressClickTimerRef.current = window.setTimeout(() => {
+      suppressNextCanvasClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, 500);
   };
 
-  const handleMouseUp = () => {
-    // 描画中ストロークをstateにコミット（ここで初めてsetElementsを呼ぶ）
-    if (currentStrokeRef.current) {
-      const stroke = currentStrokeRef.current;
-      const socket = socketRef.current;
-      if (canEdit() && socket) {
-        if (stroke.points.length === 1) {
-          const point = stroke.points[0];
-          socket.send(
-            JSON.stringify({
-              type: 'draw_step',
-              clientId: clientIdRef.current,
-              connectionId: connectionIdRef.current,
-              id: stroke.id,
-              undoId: stroke.undoId,
-              x0: point.x,
-              y0: point.y,
-              x1: point.x,
-              y1: point.y,
-              color: stroke.color,
-              width: stroke.width,
-            })
-          );
-        }
-        setElements((prev) => [...prev, stroke]);
+  const getTouchMidpoint = (pointers: ActivePointer[]): Point => {
+    if (pointers.length < 2) return { x: 0, y: 0 };
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (pointers[0].clientX + pointers[1].clientX) / 2 - rect.left,
+      y: (pointers[0].clientY + pointers[1].clientY) / 2 - rect.top,
+    };
+  };
+
+  const getTouchPanMidpoint = (): Point | null => {
+    const ids = touchPanPointerIdsRef.current;
+    if (!ids) return null;
+    const pointers = ids.map((id) => activePointersRef.current.find((pointer) => pointer.pointerId === id));
+    if (!pointers[0] || !pointers[1]) return null;
+    return getTouchMidpoint([pointers[0], pointers[1]]);
+  };
+
+  const commitCurrentStroke = () => {
+    const stroke = currentStrokeRef.current;
+    if (!stroke) return;
+    const socket = socketRef.current;
+    if (canEdit() && socket) {
+      if (stroke.points.length === 1) {
+        const point = stroke.points[0];
+        socket.send(JSON.stringify({
+          type: 'draw_step',
+          clientId: clientIdRef.current,
+          connectionId: connectionIdRef.current,
+          id: stroke.id,
+          undoId: stroke.undoId,
+          x0: point.x,
+          y0: point.y,
+          x1: point.x,
+          y1: point.y,
+          color: stroke.color,
+          width: stroke.width,
+        }));
       }
-      currentStrokeRef.current = null;
-      currentStrokePointsRef.current = [];
+      setElements((prev) => [...prev, stroke]);
     }
-    setIsDrawing(false);
-    setIsPanning(false);
+    currentStrokeRef.current = null;
+    currentStrokePointsRef.current = [];
     currentLineId.current = null;
     currentUndoId.current = null;
   };
 
+  const stopCurrentInteraction = () => {
+    if (interactionModeRef.current === 'drawing') commitCurrentStroke();
+    setInteractionMode('idle');
+    activePointerIdRef.current = null;
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (textInput) return;
+    endedPointerIdsRef.current.delete(e.pointerId);
+    updateActivePointer(e);
+    const touchPointers = getTouchPointers();
+
+    if (e.pointerType === 'touch') {
+      if (touchPointers.length >= 3) {
+        stopCurrentInteraction();
+        setInteractionMode('blocked');
+        suppressNextCanvasClick();
+        capturePointer(e);
+        return;
+      }
+      if (interactionModeRef.current === 'blocked') {
+        capturePointer(e);
+        return;
+      }
+      if (touchPointers.length === 2) {
+        if (interactionModeRef.current === 'drawing') commitCurrentStroke();
+        setInteractionMode('touch-panning');
+        activePointerIdRef.current = null;
+        touchPanPointerIdsRef.current = [touchPointers[0].pointerId, touchPointers[1].pointerId];
+        touchPanStartRef.current = getTouchMidpoint(touchPointers);
+        touchPanOffsetRef.current = { ...panOffsetRef.current };
+        suppressNextCanvasClick();
+        capturePointer(e);
+        return;
+      }
+      if (tool === 'text' || !canEdit()) return;
+    } else {
+      const isPan = e.button === 1 || e.button === 2 || (e.button === 0 && e.altKey);
+      if (isPan) {
+        e.preventDefault();
+        setInteractionMode('mouse-panning');
+        activePointerIdRef.current = e.pointerId;
+        panStartPointer.current = getClientCoordinates(e);
+        touchPanOffsetRef.current = { ...panOffsetRef.current };
+        suppressNextCanvasClick();
+        capturePointer(e);
+        return;
+      }
+      if (e.button !== 0 || role === 'viewer' || tool === 'text' || !canEdit()) return;
+    }
+
+    if (role === 'viewer' || !canEdit()) return;
+    setInteractionMode('drawing');
+    activePointerIdRef.current = e.pointerId;
+    capturePointer(e);
+    const worldPos = getWorldCoordinates(e);
+    lastPos.current = worldPos;
+    const id = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const undoId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    currentLineId.current = id;
+    currentUndoId.current = undoId;
+    const strokeColor = tool === 'eraser' ? '#ffffff' : color;
+    const strokeWidth = tool === 'eraser' ? width * 4 : width;
+    currentStrokePointsRef.current = [worldPos];
+    currentStrokeRef.current = {
+      id,
+      type: 'line',
+      undoOwner: undoOwnerRef.current,
+      undoId,
+      points: [worldPos],
+      color: strokeColor,
+      width: strokeWidth,
+    };
+  };
+
+  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (suppressNextCanvasClickRef.current) {
+      suppressNextCanvasClickRef.current = false;
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = null;
+      }
+      return;
+    }
+    if (tool !== 'text' || textInput || role === 'viewer' || !canEdit()) return;
+    const pos = getClientCoordinates(e);
+    const worldPos = getWorldCoordinates(e);
+    setTextInput({ x: pos.x, y: pos.y, worldX: worldPos.x, worldY: worldPos.y });
+    setTextValue('');
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!activePointersRef.current.some((pointer) => pointer.pointerId === e.pointerId)) return;
+    updateActivePointer(e);
+    const touchPointers = getTouchPointers();
+    if (interactionModeRef.current === 'blocked') return;
+
+    if (interactionModeRef.current === 'touch-panning') {
+      if (touchPointers.length !== 2) return;
+      const mid = getTouchPanMidpoint();
+      if (!mid) return;
+      updatePanOffset({
+        x: touchPanOffsetRef.current.x + mid.x - touchPanStartRef.current.x,
+        y: touchPanOffsetRef.current.y + mid.y - touchPanStartRef.current.y,
+      });
+      return;
+    }
+
+    if (interactionModeRef.current === 'mouse-panning') {
+      if (activePointerIdRef.current !== e.pointerId) return;
+      const current = getClientCoordinates(e);
+      updatePanOffset({
+        x: touchPanOffsetRef.current.x + current.x - panStartPointer.current.x,
+        y: touchPanOffsetRef.current.y + current.y - panStartPointer.current.y,
+      });
+      return;
+    }
+
+    if (interactionModeRef.current !== 'drawing' || activePointerIdRef.current !== e.pointerId) return;
+    if (!canEdit()) {
+      stopCurrentInteraction();
+      return;
+    }
+    const worldPos = getWorldCoordinates(e);
+    const lineId = currentLineId.current;
+    if (!lineId) return;
+    const strokeColor = tool === 'eraser' ? '#ffffff' : color;
+    const strokeWidth = tool === 'eraser' ? width * 4 : width;
+    const undoId = currentUndoId.current || lineId;
+    const newPoints = [...currentStrokePointsRef.current, worldPos];
+    currentStrokePointsRef.current = newPoints;
+    currentStrokeRef.current = {
+      id: lineId,
+      type: 'line',
+      undoOwner: undoOwnerRef.current,
+      undoId,
+      points: newPoints,
+      color: strokeColor,
+      width: strokeWidth,
+    };
+    if (canEdit()) {
+      socketRef.current?.send(JSON.stringify({
+        type: 'draw_step',
+        clientId: clientIdRef.current,
+        connectionId: connectionIdRef.current,
+        id: lineId,
+        undoId,
+        x0: lastPos.current.x,
+        y0: lastPos.current.y,
+        x1: worldPos.x,
+        y1: worldPos.y,
+        color: strokeColor,
+        width: strokeWidth,
+      }));
+    }
+    lastPos.current = worldPos;
+  };
+
+  const finishPointer = (pointerId: number) => {
+    if (endedPointerIdsRef.current.has(pointerId)) return;
+    endedPointerIdsRef.current.add(pointerId);
+    const pointer = activePointersRef.current.find((item) => item.pointerId === pointerId);
+    activePointersRef.current = activePointersRef.current.filter((item) => item.pointerId !== pointerId);
+    releasePointer(pointerId);
+
+    if (interactionModeRef.current === 'drawing' && activePointerIdRef.current === pointerId) {
+      commitCurrentStroke();
+      setInteractionMode('idle');
+      activePointerIdRef.current = null;
+    } else if (interactionModeRef.current === 'mouse-panning' && activePointerIdRef.current === pointerId) {
+      setInteractionMode('idle');
+      activePointerIdRef.current = null;
+    } else if (interactionModeRef.current === 'touch-panning' || interactionModeRef.current === 'blocked') {
+      if (getTouchPointers().length > 0 || pointer?.pointerType === 'touch') {
+        setInteractionMode(getTouchPointers().length > 0 ? 'blocked' : 'idle');
+      } else {
+        setInteractionMode('idle');
+      }
+      if (getTouchPointers().length === 0) touchPanPointerIdsRef.current = null;
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => finishPointer(e.pointerId);
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => finishPointer(e.pointerId);
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLCanvasElement>) => finishPointer(e.pointerId);
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    updatePanOffset({
+      x: panOffsetRef.current.x - e.deltaX,
+      y: panOffsetRef.current.y - e.deltaY,
+    });
+  };
+
   // 5. 座標計算ヘルパー
-  const getClientCoordinates = (e: React.MouseEvent | React.TouchEvent) => {
+  const getClientCoordinates = (e: { clientX: number; clientY: number }) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
 
-    let clientX, clientY;
-    if ('touches' in e) {
-      if (e.touches.length === 0) return { x: 0, y: 0 };
-      clientX = e.touches[0].clientX;
-      clientY = e.touches[0].clientY;
-    } else {
-      clientX = e.clientX;
-      clientY = e.clientY;
-    }
-
     return {
-      x: clientX - rect.left,
-      y: clientY - rect.top,
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
     };
   };
 
-  const getWorldCoordinates = (e: React.MouseEvent | React.TouchEvent) => {
+  const getWorldCoordinates = (e: { clientX: number; clientY: number }) => {
     const clientPos = getClientCoordinates(e);
     return {
-      x: clientPos.x - panOffset.x,
-      y: clientPos.y - panOffset.y,
-    };
-  };
-
-  const getTouchMidpoint = (e: React.TouchEvent): Point => {
-    const canvas = canvasRef.current;
-    if (!canvas || e.touches.length < 2) return { x: 0, y: 0 };
-    const rect = canvas.getBoundingClientRect();
-    const t1 = e.touches[0];
-    const t2 = e.touches[1];
-    return {
-      x: (t1.clientX + t2.clientX) / 2 - rect.left,
-      y: (t1.clientY + t2.clientY) / 2 - rect.top,
+      x: clientPos.x - panOffsetRef.current.x,
+      y: clientPos.y - panOffsetRef.current.y,
     };
   };
 
@@ -1259,7 +1371,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
                 <button className="scale-btn" onClick={() => setPaletteScale((s) => Math.min(isMobileToolbar ? 1 : 1.6, s + 0.1))} title="ツールバーを大きく" aria-label="ツールバーを拡大">＋</button>
               </div>
 
-              <button className="action-btn reset-btn" onClick={() => setPanOffset({ x: 0, y: 0 })} title="キャンバス位置をリセット" aria-label="キャンバス位置をリセット">
+              <button className="action-btn reset-btn" onClick={() => updatePanOffset({ x: 0, y: 0 })} title="キャンバス位置をリセット" aria-label="キャンバス位置をリセット">
                 <span aria-hidden="true">⌖</span><span className="action-label">位置リセット</span>
               </button>
             </div>
@@ -1270,15 +1382,13 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
       {/* キャンバス */}
       <canvas
         ref={canvasRef}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseOut={handleMouseUp}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handleLostPointerCapture}
         onContextMenu={(e) => e.preventDefault()}
         onWheel={handleWheel}
-        onTouchStart={handleMouseDown}
-        onTouchMove={handleMouseMove}
-        onTouchEnd={handleMouseUp}
         onClick={handleCanvasClick}
         className="whiteboard-canvas"
       />
