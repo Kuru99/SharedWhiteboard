@@ -12,21 +12,39 @@ interface TouchPoint {
   y: number;
 }
 
-async function dispatchTouch(page: Page, type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', points: TouchPoint[]) {
+type TouchEventType = 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel';
+
+interface TouchController {
+  dispatch: (type: TouchEventType, points: TouchPoint[]) => Promise<void>;
+  close: () => Promise<void>;
+}
+
+async function createTouchController(page: Page): Promise<TouchController> {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-  await cdp.send('Input.dispatchTouchEvent', {
-    type,
-    touchPoints: points.map((point) => ({
-      id: point.id,
-      x: point.x,
-      y: point.y,
-      radiusX: 1,
-      radiusY: 1,
-      force: 1,
-    })),
-  });
-  await cdp.detach();
+
+  return {
+    dispatch: async (type, points) => {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: points.map((point) => ({
+          id: point.id,
+          x: point.x,
+          y: point.y,
+          radiusX: 1,
+          radiusY: 1,
+          force: 1,
+        })),
+      });
+    },
+    close: async () => {
+      try {
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false, maxTouchPoints: 0 });
+      } finally {
+        await cdp.detach();
+      }
+    },
+  };
 }
 
 async function canvasPoint(page: Page, x: number, y: number) {
@@ -35,18 +53,18 @@ async function canvasPoint(page: Page, x: number, y: number) {
   return { x: bounds.x + bounds.width * x, y: bounds.y + bounds.height * y };
 }
 
-async function touchLine(page: Page, id = 1) {
+async function touchLine(page: Page, touch: TouchController, id = 0) {
   const start = await canvasPoint(page, 0.25, 0.45);
   const end = await canvasPoint(page, 0.75, 0.55);
-  await dispatchTouch(page, 'touchStart', [{ id, ...start }]);
+  await touch.dispatch('touchStart', [{ id, ...start }]);
   for (let step = 1; step <= 8; step += 1) {
-    await dispatchTouch(page, 'touchMove', [{
+    await touch.dispatch('touchMove', [{
       id,
       x: start.x + (end.x - start.x) * step / 8,
       y: start.y + (end.y - start.y) * step / 8,
     }]);
   }
-  await dispatchTouch(page, 'touchEnd', []);
+  await touch.dispatch('touchEnd', []);
 }
 
 async function panWithMouse(page: Page, button: 'middle' | 'right' | 'left', useAlt = false) {
@@ -82,6 +100,7 @@ test.describe('Canvas Pointer Events', () => {
   test('middle, right, and Alt+left mouse drags pan the canvas', async ({ page }) => {
     await createPublicBoard(page, `E2E pointer mouse pan ${Date.now()}`);
     await drawLine(page);
+    await expect.poll(() => canvasPixelBounds(page)).not.toBeNull();
 
     for (const operation of [
       { button: 'middle' as const, useAlt: false },
@@ -90,104 +109,151 @@ test.describe('Canvas Pointer Events', () => {
     ]) {
       const before = await canvasPixelBounds(page);
       await panWithMouse(page, operation.button, operation.useAlt);
-      const after = await canvasPixelBounds(page);
       expect(before).not.toBeNull();
-      expect(after).not.toBeNull();
-      expect(after?.minX).not.toBe(before?.minX);
+      await expect.poll(async () => (await canvasPixelBounds(page))?.minX).not.toBe(before?.minX);
       await page.getByRole('button', { name: 'キャンバス位置をリセット' }).click();
+      await expect.poll(async () => (await canvasPixelBounds(page))?.minX).toBe(before?.minX);
     }
   });
 
   test('supports one-finger drawing and commits the stroke when a second finger starts panning', async ({ page }) => {
     await createPublicBoard(page, `E2E pointer touch switch ${Date.now()}`);
-    const first = await canvasPoint(page, 0.3, 0.45);
-    const second = await canvasPoint(page, 0.7, 0.5);
-    const secondFinger = await canvasPoint(page, 0.5, 0.7);
+    const touch = await createTouchController(page);
+    try {
+      const first = await canvasPoint(page, 0.3, 0.45);
+      const second = await canvasPoint(page, 0.7, 0.5);
+      const secondFinger = await canvasPoint(page, 0.5, 0.7);
 
-    await dispatchTouch(page, 'touchStart', [{ id: 10, ...first }]);
-    await dispatchTouch(page, 'touchMove', [{ id: 10, ...second }]);
-    await dispatchTouch(page, 'touchStart', [{ id: 10, ...second }, { id: 11, ...secondFinger }]);
-    await dispatchTouch(page, 'touchMove', [
-      { id: 10, x: second.x + 30, y: second.y + 20 },
-      { id: 11, x: secondFinger.x + 30, y: secondFinger.y + 20 },
-    ]);
-    await dispatchTouch(page, 'touchEnd', []);
-    await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
+      await touch.dispatch('touchStart', [{ id: 0, ...first }]);
+      await touch.dispatch('touchMove', [{ id: 0, ...second }]);
+      await touch.dispatch('touchStart', [{ id: 0, ...second }, { id: 1, ...secondFinger }]);
+      await touch.dispatch('touchMove', [
+        { id: 0, x: second.x + 30, y: second.y + 20 },
+        { id: 1, x: secondFinger.x + 30, y: secondFinger.y + 20 },
+      ]);
+      await touch.dispatch('touchEnd', []);
+      await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
+    } finally {
+      await touch.close();
+    }
   });
 
   test('uses the two-finger midpoint for touch panning and blocks the remaining finger until all fingers leave', async ({ page }) => {
     await createPublicBoard(page, `E2E pointer touch pan ${Date.now()}`);
-    await touchLine(page, 19);
-    const p1 = await canvasPoint(page, 0.35, 0.45);
-    const p2 = await canvasPoint(page, 0.55, 0.45);
-    const before = await canvasPixelBounds(page);
-    const pixelsBefore = await drawnPixelCount(page);
+    const touch = await createTouchController(page);
+    try {
+      await touchLine(page, touch, 0);
+      await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
+      const p1 = await canvasPoint(page, 0.35, 0.45);
+      const p2 = await canvasPoint(page, 0.55, 0.45);
+      const before = await canvasPixelBounds(page);
+      const pixelsBefore = await drawnPixelCount(page);
 
-    await dispatchTouch(page, 'touchStart', [{ id: 20, ...p1 }, { id: 21, ...p2 }]);
-    await dispatchTouch(page, 'touchMove', [
-      { id: 20, x: p1.x + 70, y: p1.y + 25 },
-      { id: 21, x: p2.x + 70, y: p2.y + 25 },
-    ]);
-    await dispatchTouch(page, 'touchEnd', [{ id: 21, x: p2.x + 70, y: p2.y + 25 }]);
-    const afterPan = await canvasPixelBounds(page);
-    expect(afterPan?.minX).not.toBe(before?.minX);
+      await touch.dispatch('touchStart', [{ id: 0, ...p1 }, { id: 1, ...p2 }]);
+      await touch.dispatch('touchMove', [
+        { id: 0, x: p1.x + 70, y: p1.y + 25 },
+        { id: 1, x: p2.x + 70, y: p2.y + 25 },
+      ]);
+      await touch.dispatch('touchEnd', [{ id: 1, x: p2.x + 70, y: p2.y + 25 }]);
+      await expect.poll(async () => (await canvasPixelBounds(page))?.minX).not.toBe(before?.minX);
 
-    // The remaining finger is blocked and must not start a stroke.
-    await dispatchTouch(page, 'touchMove', [{ id: 21, x: p2.x + 140, y: p2.y + 25 }]);
-    await dispatchTouch(page, 'touchEnd', []);
-    await expect.poll(() => drawnPixelCount(page)).toBe(pixelsBefore);
+      // The remaining finger is blocked and must not start a stroke.
+      await touch.dispatch('touchMove', [{ id: 1, x: p2.x + 140, y: p2.y + 25 }]);
+      await touch.dispatch('touchEnd', []);
+      await expect.poll(() => drawnPixelCount(page)).toBe(pixelsBefore);
 
-    await touchLine(page, 22);
-    await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(pixelsBefore);
+      await touchLine(page, touch, 0);
+      await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(pixelsBefore);
+    } finally {
+      await touch.close();
+    }
   });
 
   test('finalizes a stroke on pointercancel and accepts a later operation', async ({ page }) => {
     await createPublicBoard(page, `E2E pointer cancel ${Date.now()}`);
-    const start = await canvasPoint(page, 0.25, 0.45);
-    const end = await canvasPoint(page, 0.65, 0.5);
-    await dispatchTouch(page, 'touchStart', [{ id: 30, ...start }]);
-    await dispatchTouch(page, 'touchMove', [{ id: 30, ...end }]);
-    await dispatchTouch(page, 'touchCancel', []);
-    await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
+    const touch = await createTouchController(page);
+    try {
+      const start = await canvasPoint(page, 0.25, 0.45);
+      const end = await canvasPoint(page, 0.65, 0.5);
+      await touch.dispatch('touchStart', [{ id: 0, ...start }]);
+      await touch.dispatch('touchMove', [{ id: 0, ...end }]);
+      await touch.dispatch('touchCancel', []);
+      await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
 
-    await touchLine(page, 31);
-    await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
+      // A two-finger cancellation must also leave the state ready for a new stroke.
+      const p1 = await canvasPoint(page, 0.35, 0.45);
+      const p2 = await canvasPoint(page, 0.55, 0.45);
+      await touch.dispatch('touchStart', [{ id: 0, ...p1 }, { id: 1, ...p2 }]);
+      await touch.dispatch('touchMove', [
+        { id: 0, x: p1.x + 25, y: p1.y + 25 },
+        { id: 1, x: p2.x + 25, y: p2.y + 25 },
+      ]);
+      await touch.dispatch('touchCancel', []);
+      await touchLine(page, touch, 0);
+      await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
+    } finally {
+      await touch.close();
+    }
   });
 
   test('keeps three-finger input blocked without corrupting the next stroke', async ({ page }) => {
     await createPublicBoard(page, `E2E pointer three fingers ${Date.now()}`);
-    const p1 = await canvasPoint(page, 0.35, 0.45);
-    const p2 = await canvasPoint(page, 0.5, 0.45);
-    const p3 = await canvasPoint(page, 0.65, 0.45);
-    await dispatchTouch(page, 'touchStart', [{ id: 40, ...p1 }, { id: 41, ...p2 }, { id: 42, ...p3 }]);
-    await dispatchTouch(page, 'touchMove', [
-      { id: 40, x: p1.x + 30, y: p1.y + 30 },
-      { id: 41, x: p2.x + 30, y: p2.y + 30 },
-      { id: 42, x: p3.x + 30, y: p3.y + 30 },
-    ]);
-    await dispatchTouch(page, 'touchEnd', []);
-    await expect.poll(() => drawnPixelCount(page)).toBe(0);
+    const touch = await createTouchController(page);
+    try {
+      const p1 = await canvasPoint(page, 0.35, 0.45);
+      const p2 = await canvasPoint(page, 0.5, 0.45);
+      const p3 = await canvasPoint(page, 0.65, 0.45);
 
-    await touchLine(page, 43);
-    await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
+      // Verify the required 1 -> 2 -> 3 transition, not only a simultaneous start.
+      await touch.dispatch('touchStart', [{ id: 0, ...p1 }]);
+      await touch.dispatch('touchMove', [{ id: 0, x: p1.x + 35, y: p1.y + 10 }]);
+      await touch.dispatch('touchStart', [
+        { id: 0, x: p1.x + 35, y: p1.y + 10 },
+        { id: 1, ...p2 },
+      ]);
+      await touch.dispatch('touchStart', [
+        { id: 0, x: p1.x + 35, y: p1.y + 10 },
+        { id: 1, ...p2 },
+        { id: 2, ...p3 },
+      ]);
+      await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
+      const pixelsAfterSecondFinger = await drawnPixelCount(page);
+      await touch.dispatch('touchMove', [
+        { id: 0, x: p1.x + 65, y: p1.y + 40 },
+        { id: 1, x: p2.x + 30, y: p2.y + 30 },
+        { id: 2, x: p3.x + 30, y: p3.y + 30 },
+      ]);
+      await expect.poll(() => drawnPixelCount(page)).toBe(pixelsAfterSecondFinger);
+      await touch.dispatch('touchEnd', []);
+
+      await touchLine(page, touch, 0);
+      await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(pixelsAfterSecondFinger);
+    } finally {
+      await touch.close();
+    }
   });
 
   test('keeps text placement click-based and does not create a second input after touch pan', async ({ page }) => {
     await createPublicBoard(page, `E2E pointer text ${Date.now()}`);
-    await page.locator('button[title="テキスト入力"]').click();
-    const point = await canvasPoint(page, 0.4, 0.4);
-    await page.mouse.click(point.x, point.y);
-    await page.locator('.text-input-overlay input').fill('pointer text');
-    await page.locator('.text-input-overlay input').press('Enter');
-    await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
+    const touch = await createTouchController(page);
+    try {
+      await page.locator('button[title="テキスト入力"]').click();
+      const point = await canvasPoint(page, 0.4, 0.4);
+      await page.mouse.click(point.x, point.y);
+      await page.locator('.text-input-overlay input').fill('pointer text');
+      await page.locator('.text-input-overlay input').press('Enter');
+      await expect.poll(() => drawnPixelCount(page)).toBeGreaterThan(0);
 
-    await dispatchTouch(page, 'touchStart', [{ id: 50, ...point }, { id: 51, x: point.x + 40, y: point.y }]);
-    await dispatchTouch(page, 'touchMove', [
-      { id: 50, x: point.x + 30, y: point.y + 20 },
-      { id: 51, x: point.x + 70, y: point.y + 20 },
-    ]);
-    await dispatchTouch(page, 'touchEnd', []);
-    await expect(page.locator('.text-input-overlay input')).toHaveCount(0);
+      await touch.dispatch('touchStart', [{ id: 0, ...point }, { id: 1, x: point.x + 40, y: point.y }]);
+      await touch.dispatch('touchMove', [
+        { id: 0, x: point.x + 30, y: point.y + 20 },
+        { id: 1, x: point.x + 70, y: point.y + 20 },
+      ]);
+      await touch.dispatch('touchEnd', []);
+      await expect(page.locator('.text-input-overlay input')).toHaveCount(0);
+    } finally {
+      await touch.close();
+    }
   });
 
   test('viewer cannot draw but can pan with a mouse pointer', async ({ page }) => {
@@ -225,8 +291,7 @@ test.describe('Canvas Pointer Events', () => {
       await viewerPage.mouse.down({ button: 'right' });
       await viewerPage.mouse.move(point.x + 60, point.y + 20, { steps: 3 });
       await viewerPage.mouse.up({ button: 'right' });
-      const after = await canvasPixelBounds(viewerPage);
-      expect(after?.minX).not.toBe(before?.minX);
+      await expect.poll(async () => (await canvasPixelBounds(viewerPage))?.minX).not.toBe(before?.minX);
 
       const pixelsBeforeLeftDrag = await drawnPixelCount(viewerPage);
       await viewerPage.mouse.move(point.x, point.y);

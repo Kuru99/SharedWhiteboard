@@ -911,15 +911,17 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     updateActivePointer(e);
     const touchPointers = getTouchPointers();
 
+    // A blocked touch sequence must not be reinterpreted as a mouse/pen action.
+    if (interactionModeRef.current === 'blocked') {
+      capturePointer(e);
+      return;
+    }
+
     if (e.pointerType === 'touch') {
       if (touchPointers.length >= 3) {
         stopCurrentInteraction();
         setInteractionMode('blocked');
         suppressNextCanvasClick();
-        capturePointer(e);
-        return;
-      }
-      if (interactionModeRef.current === 'blocked') {
         capturePointer(e);
         return;
       }
