@@ -142,7 +142,12 @@ test('does not render editing toolbar for a viewer session', async ({ page }) =>
   await page.getByRole('button', { name: '作成', exact: true }).click();
   const response = await creation;
   expect(response.ok()).toBeTruthy();
-  const result: { board: { id: string }; view_password: string } = await response.json();
+  const result: {
+    board: {
+      id: string;
+      view_password: string;
+    };
+  } = await response.json();
   await expect(page.getByText('プライベートボードを作成しました')).toBeVisible();
   await page.getByRole('button', { name: 'ボードを開く →' }).click();
   await expect(page.locator('canvas')).toBeVisible();
@@ -154,7 +159,7 @@ test('does not render editing toolbar for a viewer session', async ({ page }) =>
   const viewerPage = await viewerContext.newPage();
   try {
     await viewerPage.goto(`/?boardId=${encodeURIComponent(result.board.id)}`);
-    await viewerPage.locator('#board-password').fill(result.view_password);
+    await viewerPage.locator('#board-password').fill(result.board.view_password);
     await viewerPage.getByRole('button', { name: '入室する' }).click();
     await expect(viewerPage.locator('canvas')).toBeVisible();
     await expect(viewerPage.getByText('閲覧専用モード（描画はできません）')).toBeVisible();
