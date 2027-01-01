@@ -1,62 +1,20 @@
 import React, { useRef, useEffect, useState } from 'react';
-
-interface Point {
-  x: number;
-  y: number;
-}
-
-interface LineElement {
-  id: string;
-  type: 'line';
-  undoOwner: string;
-  undoId: string;
-  points: Point[];
-  color: string;
-  width: number;
-}
-
-interface TextElement {
-  id: string;
-  type: 'text';
-  undoOwner: string;
-  undoId: string;
-  x: number;
-  y: number;
-  text: string;
-  color: string;
-  fontSize: number;
-}
-
-type BoardElement = LineElement | TextElement;
-
-type Tool = 'pencil' | 'eraser' | 'text';
-type ConnectionStatus = 'connecting' | 'syncing' | 'connected' | 'disconnected' | 'reconnecting';
-type InteractionMode = 'idle' | 'drawing' | 'mouse-panning' | 'touch-panning' | 'blocked';
-
-interface ActivePointer {
-  pointerId: number;
-  pointerType: string;
-  clientX: number;
-  clientY: number;
-}
-
-const colors = ['#000000', '#eb4d4b', '#6ab04c', '#22a6b3', '#be2edd', '#f0932b'];
-const MOBILE_TOOLBAR_BREAKPOINT = 600;
-const MOBILE_TOOLBAR_MARGIN = 12;
-const connectionStatusLabels: Record<ConnectionStatus, string> = {
-  connecting: '接続中',
-  syncing: '同期中',
-  connected: '接続済み',
-  disconnected: '切断',
-  reconnecting: '再接続中',
-};
-
-interface WhiteboardProps {
-  boardId: string;
-  guestId: string;
-  accessToken?: string;
-  onRoleUpdate?: (role: 'editor' | 'viewer') => void;
-}
+import {
+  type Point,
+  type LineElement,
+  type TextElement,
+  type BoardElement,
+  type Tool,
+  type ConnectionStatus,
+  type InteractionMode,
+  type ActivePointer,
+  type WhiteboardProps,
+  colors,
+  MOBILE_TOOLBAR_BREAKPOINT,
+  MOBILE_TOOLBAR_MARGIN,
+  connectionStatusLabels,
+} from '../types/whiteboard';
+import { renderWhiteboardCanvas } from '../utils/canvasRenderer';
 
 const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken = '', onRoleUpdate }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -785,46 +743,15 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
 
   // 2b. RAFレンダーループ（Reactのレンダーサイクルと独立して60fps描画）
   useEffect(() => {
-    const drawElement = (ctx: CanvasRenderingContext2D, el: BoardElement) => {
-      if (el.type === 'line') {
-        const line = el as LineElement;
-        if (line.points.length < 1) return;
-        ctx.beginPath();
-        ctx.moveTo(line.points[0].x, line.points[0].y);
-        for (let i = 1; i < line.points.length; i++) {
-          ctx.lineTo(line.points[i].x, line.points[i].y);
-        }
-        ctx.strokeStyle = line.color;
-        ctx.lineWidth = line.width;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.stroke();
-        ctx.closePath();
-      } else if (el.type === 'text') {
-        const txt = el as TextElement;
-        ctx.fillStyle = txt.color;
-        ctx.font = `${txt.fontSize}px sans-serif`;
-        ctx.textBaseline = 'top';
-        ctx.fillText(txt.text, txt.x, txt.y);
-      }
-    };
-
     const render = () => {
       const canvas = canvasRef.current;
       if (canvas) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.clearRect(0, 0, canvas.width, canvas.height);
-          ctx.save();
-          ctx.translate(panOffsetRef.current.x, panOffsetRef.current.y);
-          // コミット済み要素を描画
-          elementsRef.current.forEach((el) => drawElement(ctx, el));
-          // 描画中のストローク（stateに未コミット）を最前面に描画
-          if (currentStrokeRef.current) {
-            drawElement(ctx, currentStrokeRef.current);
-          }
-          ctx.restore();
-        }
+        renderWhiteboardCanvas(
+          canvas,
+          elementsRef.current,
+          currentStrokeRef.current,
+          panOffsetRef.current
+        );
       }
       rafRef.current = requestAnimationFrame(render);
     };
