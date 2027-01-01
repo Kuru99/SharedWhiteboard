@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+
+# Go binaries and test outputs
+*.exe
+*.test
+
+# Playwright outputs
+playwright-report/
+test-results/
+blob-report/
+**/playwright/.cache/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# OS temporary files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor temporary files
+*.swp
+*.swo
+*~

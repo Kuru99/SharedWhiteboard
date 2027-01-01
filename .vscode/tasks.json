@@ -4,7 +4,7 @@
     {
       "label": "Docker Compose Up",
       "type": "shell",
-      "command": "docker-compose up -d",
+      "command": "docker compose up -d redis",
       "problemMatcher": [],
       "presentation": {
         "reveal": "always",
@@ -14,7 +14,7 @@
     {
       "label": "Run Backend (Go)",
       "type": "shell",
-      "command": "go run main.go",
+      "command": "go run .",
       "options": {
         "cwd": "${workspaceFolder}/backend"
       },
