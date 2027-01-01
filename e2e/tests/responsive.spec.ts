@@ -275,7 +275,7 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByRole('banner').locator('.role-badge.editor')).toHaveText('編集者');
     await expect(page.getByRole('banner').locator('.role-badge.editor')).toHaveAttribute('title', '編集者：描画できます');
     await expect(page.getByRole('button', { name: 'ホーム' })).toBeVisible();
-    await expect(page.getByRole('button', { name: '更新' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'ページを再読み込み' })).toBeVisible();
 
     const sidebarIsOpen = await sidebar.evaluate((element) => element.classList.contains('open'));
     if (!sidebarIsOpen) await sidebarToggle.click();
@@ -305,7 +305,7 @@ test('header controls expose accessible names including invite', async ({ page }
   await expect(page.getByRole('button', { name: SIDEBAR_LABEL })).toBeVisible();
   await expect(page.getByRole('button', { name: '招待' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'ホーム' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '更新' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'ページを再読み込み' })).toBeVisible();
   await expectHeaderLayout(page);
 });
 
