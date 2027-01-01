@@ -22,9 +22,12 @@ jobs:
           cd frontend
           npm install
       - name: Build frontend
-        run: |
-          cd frontend
-          npm run build
+        working-directory: frontend
+        run: npm run build
+        env:
+          VITE_API_BASE_URL: https://shared-whiteboard-backend.onrender.com
+          VITE_WS_BASE_URL: wss://shared-whiteboard-backend.onrender.com
+          VITE_BASE_URL: /SharedWhiteboard/
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v3
         with:
