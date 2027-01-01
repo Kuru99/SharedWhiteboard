@@ -1,13 +1,18 @@
 :root {
   /* Color roles */
-  --color-primary: #789b82;
-  --color-primary-light: #e8f0e9;
-  --color-background: #f6f7f6;
+  --color-primary: #789681;
+  --color-primary-hover: #678370;
+  --color-primary-light: #dceadf;
+  --color-background: #faf9f6;
   --color-surface: #ffffff;
-  --color-text-primary: #242b26;
-  --color-text-secondary: #89918b;
-  --color-border: #e5e9e5;
+  --color-canvas: #ffffff;
+  --color-text-primary: #292d2a;
+  --color-text-secondary: #777a72;
+  --color-border: #e8e8e1;
   --color-danger: #dc5b5b;
+  --color-danger-hover: #c94f4f;
+  --color-danger-light: #f3e5e0;
+  --color-icon-fill: var(--color-primary-light);
 
   /* Spacing: use multiples of 4px */
   --space-0: 0;
@@ -24,8 +29,8 @@
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
-  --shadow-sm: 0 1px 2px rgb(36 43 38 / 6%);
-  --shadow-md: 0 8px 24px rgb(36 43 38 / 12%);
+  --shadow-sm: 0 1px 2px rgb(41 45 42 / 6%);
+  --shadow-md: 0 6px 20px rgb(41 45 42 / 10%);
 
   /* Typography */
   --font-family-sans: Inter, "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;

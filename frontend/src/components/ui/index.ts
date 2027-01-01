@@ -8,3 +8,22 @@ export { default as Tooltip } from './Tooltip'
 export type { TooltipProps, TooltipSide } from './Tooltip'
 export { default as Modal } from './Modal'
 export type { ModalProps, ModalSize } from './Modal'
+export {
+  MenuIcon,
+  PencilIcon,
+  EyeIcon,
+  LinkIcon,
+  CheckIcon,
+  HomeIcon,
+  RefreshIcon,
+  LockIcon,
+  UnlockIcon,
+  CloseIcon,
+  EraserIcon,
+  TextIcon,
+  SettingsIcon,
+  UndoIcon,
+  ClearIcon,
+  ResetPanIcon,
+} from './HandDrawnIcons'
+export type { HandDrawnIconProps } from './HandDrawnIcons'

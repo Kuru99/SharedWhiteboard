@@ -33,7 +33,7 @@
 }
 
 .ui-button--primary:hover:not(:disabled) {
-  background: #668c71;
+  background: var(--color-primary-hover);
 }
 
 .ui-button--secondary {
@@ -42,7 +42,7 @@
 }
 
 .ui-button--secondary:hover:not(:disabled) {
-  background: #dce9de;
+  background: var(--color-border);
 }
 
 .ui-button--ghost {
@@ -60,7 +60,7 @@
 }
 
 .ui-button--danger:hover:not(:disabled) {
-  background: #c94f4f;
+  background: var(--color-danger-hover);
 }
 
 .ui-button:disabled,
