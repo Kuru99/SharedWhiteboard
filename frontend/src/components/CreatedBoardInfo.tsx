@@ -5,7 +5,7 @@ import { CheckIcon, EyeIcon, LockIcon, PencilIcon } from './ui';
 export interface CreatedBoardInfoProps {
   info: CreatedBoardInfoData;
   isCopyingPassword: boolean;
-  onCopyPassword: (text: string, label: '編集用パスワード' | '閲覧用パスワード') => void;
+  onCopyPassword: (text: string, label: '編集用パスワード' | '閲覧用パスワード') => Promise<boolean>;
   onOpenBoard: () => void;
 }
 
@@ -26,8 +26,12 @@ const CreatedBoardInfo: React.FC<CreatedBoardInfoProps> = ({
     };
   }, []);
 
-  const handleCopy = (text: string, label: '編集用パスワード' | '閲覧用パスワード') => {
-    onCopyPassword(text, label);
+  const handleCopy = async (text: string, label: '編集用パスワード' | '閲覧用パスワード') => {
+    const succeeded = await onCopyPassword(text, label);
+    if (!succeeded) {
+      setCopiedLabel(null);
+      return;
+    }
     setCopiedLabel(label);
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);

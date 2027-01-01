@@ -10,6 +10,7 @@ function WelcomeScreen({ onCreateBoard, onOpenBoardList }: WelcomeScreenProps) {
   const [detailsExpanded, setDetailsExpanded] = useState(false)
   const tutorialTriggerRef = useRef<HTMLButtonElement>(null)
   const tutorialCloseRef = useRef<HTMLButtonElement>(null)
+  const modalContentRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!tutorialOpen) return
@@ -20,6 +21,35 @@ function WelcomeScreen({ onCreateBoard, onOpenBoardList }: WelcomeScreenProps) {
       if (event.key === 'Escape') {
         setTutorialOpen(false)
         tutorialTriggerRef.current?.focus()
+        return
+      }
+
+      if (event.key !== 'Tab') return
+      const modal = modalContentRef.current
+      if (!modal) return
+
+      const focusable = Array.from(
+        modal.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      )
+      if (focusable.length === 0) {
+        event.preventDefault()
+        return
+      }
+
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      const active = document.activeElement
+
+      if (event.shiftKey) {
+        if (active === first || !modal.contains(active)) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || !modal.contains(active)) {
+        event.preventDefault()
+        first.focus()
       }
     }
 
@@ -74,6 +104,7 @@ function WelcomeScreen({ onCreateBoard, onOpenBoardList }: WelcomeScreenProps) {
           onClick={closeTutorial}
         >
           <div
+            ref={modalContentRef}
             className="tutorial-modal-content"
             role="dialog"
             aria-modal="true"

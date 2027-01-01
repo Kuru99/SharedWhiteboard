@@ -226,8 +226,8 @@ export const useBoardSelector = ({
     }
   };
 
-  const copyToClipboard = async (text: string, label: '編集用パスワード' | '閲覧用パスワード') => {
-    if (isCopyingPassword) return;
+  const copyToClipboard = async (text: string, label: '編集用パスワード' | '閲覧用パスワード'): Promise<boolean> => {
+    if (isCopyingPassword) return false;
     setIsCopyingPassword(true);
     try {
       const succeeded = await copyTextToClipboard(text);
@@ -236,11 +236,13 @@ export const useBoardSelector = ({
           type: 'success',
           message: `${label}をコピーしました。`,
         });
+        return true;
       } else {
         setFeedback({
           type: 'error',
           message: `${label}をコピーできませんでした。手動でコピーしてください。`,
         });
+        return false;
       }
     } finally {
       setIsCopyingPassword(false);
