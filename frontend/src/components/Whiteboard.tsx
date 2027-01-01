@@ -15,6 +15,9 @@ import {
   connectionStatusLabels,
 } from '../types/whiteboard';
 import { renderWhiteboardCanvas } from '../utils/canvasRenderer';
+import WhiteboardToolbar from './WhiteboardToolbar';
+import WhiteboardCanvas from './WhiteboardCanvas';
+import WhiteboardTextInput from './WhiteboardTextInput';
 
 const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken = '', onRoleUpdate }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -1252,186 +1255,61 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
         {connectionStatusLabels[connectionStatus]}
       </div>
       {role !== 'viewer' && (
-        <>
-          {/* 非表示時の再表示ボタン */}
-          {!paletteVisible && (
-            <button
-              className="palette-toggle"
-              onClick={() => { setPaletteVisible(true); savePaletteSettings(); }}
-              title="ツールを表示"
-              aria-label="ツールバーを表示"
-            >
-              表示
-            </button>
-          )}
-
-          {/* ツールバー */}
-          <div
-            ref={toolbarRef}
-            className="toolbar"
-            data-settings-open={settingsOpen}
-            aria-label="ホワイトボードツールバー"
-            style={(() => {
-              const pos = palettePosRef.current;
-              const style: React.CSSProperties = {};
-              if (!paletteVisible) {
-                style.display = 'none';
-              }
-              if (isMobileToolbar) {
-                style.left = '50%';
-                style.top = 'auto';
-                style.bottom = 'max(8px, env(safe-area-inset-bottom))';
-                style.transform = `translate(calc(-50% + var(--toolbar-offset-x, ${mobilePaletteOffset.x}px)), var(--toolbar-offset-y, ${mobilePaletteOffset.y}px)) scale(${paletteScale})`;
-                style.transformOrigin = 'center bottom';
-                (style as React.CSSProperties & Record<string, string>)['--toolbar-offset-x'] = `${mobilePaletteOffset.x}px`;
-                (style as React.CSSProperties & Record<string, string>)['--toolbar-offset-y'] = `${mobilePaletteOffset.y}px`;
-              } else if (pos.left === null) {
-                style.left = '50%';
-                style.top = 'auto';
-                style.bottom = `${pos.bottom}px`;
-                style.transform = `translateX(-50%) scale(${paletteScale})`;
-                style.transformOrigin = 'center bottom';
-              } else {
-                style.left = typeof pos.left === 'number' ? `${pos.left}px` : (pos.left as any);
-                style.top = 'auto';
-                style.bottom = `${pos.bottom}px`;
-                style.transform = `scale(${paletteScale})`;
-                style.transformOrigin = 'left bottom';
-              }
-              // make toolbar appear above header/other UI
-              style.zIndex = 2000;
-              return style;
-            })()}
-            onPointerDown={(e) => { if (shouldStartDrag(e)) startPaletteDrag(e); }}
-          >
-            <div className="toolbar-primary">
-              <div className="tool-group toolbar-utility" aria-label="ツールバー操作">
-                <button
-                  className={`tool-btn utility-btn ${isMovingMode ? 'active' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setIsMovingMode((m) => !m);
-                  }}
-                  title={isMovingMode ? '移動モード: ON（パレットをドラッグ可能）' : '移動モード: OFF（クリックしてON）'}
-                  aria-label={isMovingMode ? 'ツールバーの移動をロック解除' : 'ツールバーの移動をロック'}
-                  aria-pressed={isMovingMode}
-                >
-                  <span aria-hidden="true">{isMovingMode ? '🔓' : '🔒'}</span>
-                </button>
-                <button
-                  className="tool-btn utility-btn"
-                  onClick={() => { setPaletteVisible(false); savePaletteSettings(); }}
-                  title="ツールを非表示"
-                  aria-label="ツールバーを非表示"
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
-              </div>
-
-              <div className="divider" />
-
-              <div className="tool-group toolbar-tools" aria-label="描画ツール">
-                <button className={`tool-btn ${tool === 'pencil' ? 'active' : ''}`} onClick={() => setTool('pencil')} title="ペン" aria-label="ペン" aria-pressed={tool === 'pencil'}>
-                  <span aria-hidden="true">✏️</span><span className="tool-label">ペン</span>
-                </button>
-                <button className={`tool-btn ${tool === 'eraser' ? 'active' : ''}`} onClick={() => setTool('eraser')} title="消しゴム" aria-label="消しゴム" aria-pressed={tool === 'eraser'}>
-                  <span aria-hidden="true">🧽</span><span className="tool-label">消しゴム</span>
-                </button>
-                <button className={`tool-btn ${tool === 'text' ? 'active' : ''}`} onClick={() => setTool('text')} title="テキスト入力" aria-label="テキスト入力" aria-pressed={tool === 'text'}>
-                  <span aria-hidden="true">🔤</span><span className="tool-label">テキスト</span>
-                </button>
-              </div>
-
-              <button
-                className={`tool-btn settings-toggle ${settingsOpen ? 'active' : ''}`}
-                onClick={() => setSettingsOpen((open) => !open)}
-                aria-label={settingsOpen ? '描画設定を閉じる' : '描画設定を開く'}
-                aria-expanded={settingsOpen}
-                title="描画設定"
-              >
-                <span aria-hidden="true">⚙</span><span className="tool-label">設定</span>
-              </button>
-
-              <div className="toolbar-actions">
-                <button className="action-btn" onClick={handleUndo} title="元に戻す" aria-label="元に戻す" disabled={!canEdit()}>
-                  <span aria-hidden="true">↩</span><span className="action-label">元に戻す</span>
-                </button>
-                <button className="clear-btn" onClick={handleClear} title="全消去" aria-label="全消去" disabled={!canEdit()}>
-                  <span aria-hidden="true">⌫</span><span className="action-label">全消去</span>
-                </button>
-              </div>
-            </div>
-
-            <div ref={settingsPanelRef} className="toolbar-settings" aria-label="描画設定">
-              {tool !== 'eraser' && (
-                <div className="tool-group settings-group" aria-label="色">
-                  <span className="settings-label">色</span>
-                  {colors.map((c) => (
-                    <button key={c} className={`color-btn ${color === c ? 'active' : ''}`} style={{ backgroundColor: c }} onClick={() => setColor(c)} aria-label={`色 ${c}`} aria-pressed={color === c} />
-                  ))}
-                </div>
-              )}
-
-              <div className="tool-group settings-group" aria-label={tool === 'text' ? '文字サイズ' : '線の太さ'}>
-                <label className="settings-label" htmlFor="whiteboard-width">{tool === 'text' ? '文字サイズ' : '太さ'}</label>
-                <input id="whiteboard-width" type="range" min="2" max="15" value={width} onChange={(e) => setWidth(parseInt(e.target.value, 10))} className="width-slider" aria-label={tool === 'text' ? '文字サイズ' : '線の太さ'} />
-                <span className="width-label">{tool === 'text' ? `${width * 5}px` : `${width}px`}</span>
-              </div>
-
-              <div className="tool-group settings-group zoom-controls" aria-label="ツールバーサイズ">
-                <button className="scale-btn" onClick={() => setPaletteScale((s) => Math.max(0.6, s - 0.1))} title="ツールバーを小さく" aria-label="ツールバーを縮小">−</button>
-                <span className="scale-value">{Math.round(paletteScale * 100)}%</span>
-                <button className="scale-btn" onClick={() => setPaletteScale((s) => Math.min(isMobileToolbar ? 1 : 1.6, s + 0.1))} title="ツールバーを大きく" aria-label="ツールバーを拡大">＋</button>
-              </div>
-
-              <button className="action-btn reset-btn" onClick={() => updatePanOffset({ x: 0, y: 0 })} title="キャンバス位置をリセット" aria-label="キャンバス位置をリセット">
-                <span aria-hidden="true">⌖</span><span className="action-label">位置リセット</span>
-              </button>
-            </div>
-          </div>
-        </>
+        <WhiteboardToolbar
+          toolbarRef={toolbarRef}
+          settingsPanelRef={settingsPanelRef}
+          paletteVisible={paletteVisible}
+          palettePos={palettePosRef.current}
+          paletteScale={paletteScale}
+          isMobileToolbar={isMobileToolbar}
+          mobilePaletteOffset={mobilePaletteOffset}
+          isMovingMode={isMovingMode}
+          settingsOpen={settingsOpen}
+          tool={tool}
+          color={color}
+          width={width}
+          canEdit={canEdit()}
+          onShowPalette={() => { setPaletteVisible(true); savePaletteSettings(); }}
+          onHidePalette={() => { setPaletteVisible(false); savePaletteSettings(); }}
+          onPointerDown={(e) => { if (shouldStartDrag(e)) startPaletteDrag(e); }}
+          onToggleMovingMode={() => setIsMovingMode((m) => !m)}
+          onSelectTool={setTool}
+          onToggleSettings={() => setSettingsOpen((open) => !open)}
+          onUndo={handleUndo}
+          onClear={handleClear}
+          onSelectColor={setColor}
+          onChangeWidth={setWidth}
+          onDecreaseScale={() => setPaletteScale((s) => Math.max(0.6, s - 0.1))}
+          onIncreaseScale={() => setPaletteScale((s) => Math.min(isMobileToolbar ? 1 : 1.6, s + 0.1))}
+          onResetPan={() => updatePanOffset({ x: 0, y: 0 })}
+        />
       )}
 
       {/* キャンバス */}
-      <canvas
-        ref={canvasRef}
+      <WhiteboardCanvas
+        canvasRef={canvasRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
         onLostPointerCapture={handleLostPointerCapture}
-        onContextMenu={(e) => e.preventDefault()}
         onWheel={handleWheel}
         onClick={handleCanvasClick}
-        className="whiteboard-canvas"
       />
 
       {/* テキスト入力用オーバーレイ */}
       {textInput && (
-        <div
-          className="text-input-overlay"
-          style={{
-            left: `${textInput.x}px`,
-            top: `${textInput.y}px`,
-          }}
-        >
-          <input
-            ref={inputRef}
-            type="text"
-            value={textValue}
-            onChange={(e) => setTextValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') submitText();
-              if (e.key === 'Escape') setTextInput(null);
-            }}
-            onBlur={submitText}
-            autoFocus
-            style={{
-              color: color,
-              fontSize: `${width * 5}px`,
-            }}
-          />
-        </div>
+        <WhiteboardTextInput
+          inputRef={inputRef}
+          x={textInput.x}
+          y={textInput.y}
+          value={textValue}
+          color={color}
+          fontSize={width * 5}
+          onChange={setTextValue}
+          onSubmit={submitText}
+          onCancel={() => setTextInput(null)}
+        />
       )}
 
       <style>{`
