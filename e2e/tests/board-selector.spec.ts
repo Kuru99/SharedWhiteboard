@@ -28,14 +28,15 @@ test('shows visibility and the last updated time for each board', async ({ page 
   await page.getByRole('button', { name: '作成', exact: true }).click();
   expect((await creation).ok()).toBeTruthy();
 
+  const updatedAtPattern = /\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2}/;
   const publicItem = page.locator('.board-item').filter({ hasText: publicTitle }).first();
   await expect(publicItem).toContainText('公開');
-  await expect(publicItem.locator('.board-updated-at')).toContainText('最終更新：');
+  await expect(publicItem.locator('.board-updated-at')).toHaveText(updatedAtPattern);
   await expect(publicItem.locator('.board-updated-at')).not.toContainText('更新日時不明');
 
   const privateItem = page.locator('.board-item').filter({ hasText: privateTitle }).first();
   await expect(privateItem).toContainText('非公開');
-  await expect(privateItem.locator('.board-updated-at')).toContainText('最終更新：');
+  await expect(privateItem.locator('.board-updated-at')).toHaveText(updatedAtPattern);
 });
 
 test('selects a board with the keyboard and exposes its selected state', async ({ page }) => {
@@ -47,9 +48,12 @@ test('selects a board with the keyboard and exposes its selected state', async (
   await selectButton.focus();
   await page.keyboard.press('Enter');
 
+  await expect(page.locator('aside.sidebar')).toHaveClass(/closed/);
+  await expect(page.locator('canvas')).toBeVisible();
+  await page.getByRole('button', { name: SIDEBAR_LABEL }).click();
+  await expect(page.locator('aside.sidebar')).toHaveClass(/open/);
   await expect(selectButton).toHaveAttribute('aria-pressed', 'true');
   await expect(selectButton.locator('xpath=..')).toHaveClass(/active/);
-  await expect(page.locator('canvas')).toBeVisible();
 });
 
 test('keeps a board after cancelling deletion and removes it after confirmation', async ({ page }) => {
@@ -58,18 +62,21 @@ test('keeps a board after cancelling deletion and removes it after confirmation'
   await openBoardList(page);
 
   const boardItem = page.locator('.board-item').filter({ hasText: title }).first();
-  const deleteButton = boardItem.locator('.btn-delete');
+  const menuButton = boardItem.getByRole('button', { name: `「${title}」の操作メニュー` });
+  const deleteMenuItem = boardItem.getByRole('button', { name: '削除', exact: true });
 
+  await menuButton.click();
   page.once('dialog', (dialog) => dialog.dismiss());
-  await deleteButton.click();
+  await deleteMenuItem.click();
   await expect(boardItem).toBeVisible();
 
+  await menuButton.click();
   const deletion = page.waitForResponse((response) =>
     response.url().endsWith('/api/boards/delete') &&
     response.request().method() === 'POST',
   );
   page.once('dialog', (dialog) => dialog.accept());
-  await deleteButton.click();
+  await deleteMenuItem.click();
   const response = await deletion;
   expect(response.ok()).toBeTruthy();
   await expect(boardItem).toHaveCount(0);

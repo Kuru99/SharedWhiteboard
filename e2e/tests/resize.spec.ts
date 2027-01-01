@@ -36,15 +36,22 @@ test('resizes the canvas with the viewport and sidebar without moving the drawin
 
   const resizedDimensions = await canvasDimensions(page);
   await page.getByRole('button', { name: 'ホワイトボード一覧の表示切替' }).click();
-  await expect.poll(() => canvasDimensions(page)).toMatchObject({ matchParent: true });
-  await expect.poll(async () => (await canvasDimensions(page)).width !== resizedDimensions.width).toBe(true);
+  await expect(page.locator('aside.sidebar')).toHaveClass(/open/);
+  await expect.poll(() => canvasDimensions(page)).toMatchObject({
+    matchParent: true,
+    width: resizedDimensions.width,
+    height: resizedDimensions.height,
+  });
   await expect.poll(() => canvasPixelBounds(page)).toEqual(originalBounds);
   await expect.poll(() => drawnPixelCount(page)).toBe(originalDrawnPixels);
 
-  const collapsedDimensions = await canvasDimensions(page);
   await page.getByRole('button', { name: 'ホワイトボード一覧の表示切替' }).click();
-  await expect.poll(() => canvasDimensions(page)).toMatchObject({ matchParent: true });
-  await expect.poll(async () => (await canvasDimensions(page)).width !== collapsedDimensions.width).toBe(true);
+  await expect(page.locator('aside.sidebar')).toHaveClass(/closed/);
+  await expect.poll(() => canvasDimensions(page)).toMatchObject({
+    matchParent: true,
+    width: resizedDimensions.width,
+    height: resizedDimensions.height,
+  });
   await expect.poll(() => canvasPixelBounds(page)).toEqual(originalBounds);
   await expect.poll(() => drawnPixelCount(page)).toBe(originalDrawnPixels);
 });

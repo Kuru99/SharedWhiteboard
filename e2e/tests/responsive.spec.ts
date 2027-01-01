@@ -169,22 +169,22 @@ async function expectBoardListFits(page: Page, title: string): Promise<void> {
   const sidebar = page.locator('aside.sidebar');
   const boardItem = sidebar.locator('.board-item').filter({ hasText: title }).first();
   const boardTitle = boardItem.locator('.board-title');
-  const deleteButton = boardItem.locator('.btn-delete');
-  const boardSelector = sidebar.locator('.board-selector');
+  const menuButton = boardItem.getByRole('button', { name: `「${title}」の操作メニュー` });
+  const boardList = sidebar.locator('.board-list');
 
   await expect(sidebar).toHaveClass(/open/);
   await boardItem.scrollIntoViewIfNeeded();
   await expect(boardItem).toBeVisible();
   await expect(boardTitle).toHaveText(title);
-  await expect(deleteButton).toBeEnabled();
+  await expect(menuButton).toBeEnabled();
   await expect.poll(async () => (await sidebar.boundingBox())?.x ?? Number.NEGATIVE_INFINITY)
     .toBeGreaterThanOrEqual(0);
   await expectWithinViewport(page, sidebar);
   await expectWithinViewport(page, boardItem);
   await expectWithinViewport(page, boardTitle);
-  await expectWithinViewport(page, deleteButton);
+  await expectWithinViewport(page, menuButton);
 
-  const listDimensions = await boardSelector.evaluate((element) => ({
+  const listDimensions = await boardList.evaluate((element) => ({
     scrollWidth: element.scrollWidth,
     clientWidth: element.clientWidth,
     scrollHeight: element.scrollHeight,
@@ -242,28 +242,19 @@ for (const viewport of VIEWPORTS) {
     await sidebarToggle.click();
     await expect(sidebar).toHaveClass(/open/);
     await expect(sidebarToggle).toHaveAttribute('aria-expanded', 'true');
-    if (viewport.width > 900) {
-      const openMainBox = await main.boundingBox();
-      expect(openMainBox).not.toBeNull();
-      if (closedMainBox && openMainBox) {
-        await expect.poll(async () => (await main.boundingBox())?.width ?? 0)
-          .toBeLessThan(closedMainBox.width);
-      }
-    } else {
-      await expect(page.locator('.sidebar-backdrop')).toBeVisible();
-      await expectWithinViewport(page, page.locator('.sidebar-backdrop'));
-      await clickSidebarBackdrop(page);
-      await expect(sidebar).toHaveClass(/closed/);
-      await expect(page.locator('.sidebar-backdrop')).toHaveCount(0);
+    if (closedMainBox) {
+      await expect.poll(async () => (await main.boundingBox())?.width ?? 0)
+        .toBeGreaterThanOrEqual(closedMainBox.width - 1);
+      await expect.poll(async () => (await main.boundingBox())?.width ?? 0)
+        .toBeLessThanOrEqual(closedMainBox.width + 1);
     }
-    if (viewport.width > 900) {
-      await sidebarToggle.click();
-      await expect(sidebar).toHaveClass(/closed/);
-      if (closedMainBox) {
-        await expect.poll(async () => (await main.boundingBox())?.width ?? 0)
-          .toBeGreaterThanOrEqual(closedMainBox.width - 1);
-      }
-    }
+    const backdrop = page.locator('.sidebar-backdrop');
+    await expect(backdrop).toBeVisible();
+    await expectWithinViewport(page, backdrop);
+    expect(await backdrop.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
+    await clickSidebarBackdrop(page);
+    await expect(sidebar).toHaveClass(/closed/);
+    await expect(backdrop).toHaveCount(0);
 
     const boardId = await createPublicBoard(page, longTitle);
     expect(boardId).not.toBe('');
@@ -281,7 +272,7 @@ for (const viewport of VIEWPORTS) {
 
     const boardUrlButton = page.getByRole('button', { name: 'ボードのURLをコピー' });
     await expect(boardUrlButton).toBeVisible();
-    await expect(page.getByRole('banner').locator('.role-badge.editor')).toHaveText('✏️ 編集者');
+    await expect(page.getByRole('banner').locator('.role-badge.editor')).toHaveText('編集者');
     await expect(page.getByRole('banner').locator('.role-badge.editor')).toHaveAttribute('title', '編集者：描画できます');
     await expect(page.getByRole('button', { name: 'ホーム' })).toBeVisible();
     await expect(page.getByRole('button', { name: '更新' })).toBeVisible();
@@ -289,22 +280,16 @@ for (const viewport of VIEWPORTS) {
     const sidebarIsOpen = await sidebar.evaluate((element) => element.classList.contains('open'));
     if (!sidebarIsOpen) await sidebarToggle.click();
     await expectBoardListFits(page, longTitle);
-    await expectToolbarLayering(page, viewport.width <= 900);
+    await expectToolbarLayering(page, true);
     await attachScreenshot(page, testInfo, `sidebar-open-${viewport.width}`);
 
-    if (viewport.width <= 900) {
-      await clickSidebarBackdrop(page);
-      await expect(sidebar).toHaveClass(/closed/);
-      await sidebarToggle.click();
-      await expect(sidebar).toHaveClass(/open/);
-      await page.locator('.board-item').filter({ hasText: longTitle }).first().click();
-      await expect(sidebar).toHaveClass(/closed/);
-      await expectToolbarLayering(page, false);
-    } else {
-      await sidebarToggle.click();
-      await expect(sidebar).toHaveClass(/closed/);
-      await expectToolbarLayering(page, false);
-    }
+    await clickSidebarBackdrop(page);
+    await expect(sidebar).toHaveClass(/closed/);
+    await sidebarToggle.click();
+    await expect(sidebar).toHaveClass(/open/);
+    await page.locator('.board-item').filter({ hasText: longTitle }).first().click();
+    await expect(sidebar).toHaveClass(/closed/);
+    await expectToolbarLayering(page, false);
 
     await expectHeaderLayout(page);
     await expectNoHorizontalOverflow(page);
