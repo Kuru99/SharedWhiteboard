@@ -165,6 +165,7 @@ function WhiteboardApp() {
           setSelectedBoardId(data.board.id)
           setSelectedBoardTitle(data.board.title || '')
           setSelectedBoardVisibility(data.board.visibility === 'private' ? 'private' : 'public')
+          setSidebarOpen(false)
           alert(`「${data.board.title}」に${data.role === 'editor' ? '編集者' : '閲覧者'}として参加しました！`)
         } else {
           alert('招待リンクが無効または期限切れです。')
@@ -218,7 +219,7 @@ function WhiteboardApp() {
     } else {
       setSelectedBoardVisibility(null)
     }
-    if (window.innerWidth <= 900) setSidebarOpen(false)
+    setSidebarOpen(false)
   }, [selectedBoardId])
 
   useEffect(() => {
@@ -253,7 +254,7 @@ function WhiteboardApp() {
     setSelectedBoardId(boardId)
     setSelectedBoardTitle(joinModalBoard?.title || '')
     setSelectedBoardVisibility('private')
-    if (window.innerWidth <= 900) setSidebarOpen(false)
+    setSidebarOpen(false)
   }, [joinModalBoard])
 
   useEffect(() => {
