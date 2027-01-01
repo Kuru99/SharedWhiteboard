@@ -261,7 +261,7 @@ test.describe('Canvas Pointer Events', () => {
     await page.getByRole('button', { name: 'ホワイトボード一覧の表示切替' }).click();
     await page.getByRole('button', { name: /新規作成/ }).click();
     await page.getByPlaceholder('ボード名を入力...').fill(`E2E pointer viewer ${Date.now()}`);
-    await page.getByRole('button', { name: 'プライベート', exact: true }).click();
+    await page.getByRole('button', { name: /プライベート/ }).click();
     const creation = page.waitForResponse((response) => (
       response.url().endsWith('/api/boards/create') && response.request().method() === 'POST'
     ));

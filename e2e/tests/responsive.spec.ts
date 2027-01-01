@@ -207,7 +207,7 @@ async function createPrivateBoard(page: Page, title: string): Promise<void> {
   await page.getByRole('button', { name: SIDEBAR_LABEL }).click();
   await page.getByRole('button', { name: /新規作成/ }).click();
   await page.getByPlaceholder('ボード名を入力...').fill(title);
-  await page.getByRole('button', { name: 'プライベート', exact: true }).click();
+  await page.getByRole('button', { name: /プライベート/ }).click();
 
   const creation = page.waitForResponse((response) =>
     response.url().endsWith('/api/boards/create') &&

@@ -20,7 +20,7 @@ test('shows visibility and the last updated time for each board', async ({ page 
 
   await page.getByRole('button', { name: /新規作成/ }).click();
   await page.getByPlaceholder('ボード名を入力...').fill(privateTitle);
-  await page.getByRole('button', { name: 'プライベート', exact: true }).click();
+  await page.getByRole('button', { name: /プライベート/ }).click();
   const creation = page.waitForResponse((response) =>
     response.url().endsWith('/api/boards/create') &&
     response.request().method() === 'POST',
