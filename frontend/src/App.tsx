@@ -6,6 +6,7 @@ import InviteModal from './components/InviteModal'
 import AppHeader from './components/AppHeader'
 import WelcomeScreen from './components/WelcomeScreen'
 import AdminPage from './admin/AdminPage'
+import type { ConnectionStatus } from './types/whiteboard'
 import {
   type BoardVisibility,
   getOrCreateGuestId,
@@ -46,8 +47,9 @@ function WhiteboardApp() {
   const [inviteModalBoardId, setInviteModalBoardId] = useState<string | null>(null)
   const [selectedBoardVisibility, setSelectedBoardVisibility] = useState<BoardVisibility | null>(null)
 
-  // 現在のボードのロール
+  // 現在のボードのロール・接続状態
   const [currentRole, setCurrentRole] = useState<'editor' | 'viewer' | null>(null)
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus | null>(null)
 
   useEffect(() => {
     if (selectedBoardId) {
@@ -175,6 +177,9 @@ function WhiteboardApp() {
         return
       }
     }
+    if (boardId !== selectedBoardId) {
+      setConnectionStatus(null)
+    }
     setSelectedBoardId(boardId)
     setSelectedBoardTitle(title || '')
     if (visibility) {
@@ -183,7 +188,7 @@ function WhiteboardApp() {
       setSelectedBoardVisibility(null)
     }
     if (window.innerWidth <= 900) setSidebarOpen(false)
-  }, [])
+  }, [selectedBoardId])
 
   useEffect(() => {
     const boardId = new URLSearchParams(window.location.search).get('boardId')
@@ -213,6 +218,7 @@ function WhiteboardApp() {
     setAccessToken(boardId, token)
     setCurrentRole(role)
     setJoinModalBoard(null)
+    setConnectionStatus(null)
     setSelectedBoardId(boardId)
     setSelectedBoardTitle(joinModalBoard?.title || '')
     setSelectedBoardVisibility('private')
@@ -247,12 +253,14 @@ function WhiteboardApp() {
         selectedBoardTitle={selectedBoardTitle}
         selectedBoardVisibility={selectedBoardVisibility}
         currentRole={currentRole}
+        connectionStatus={selectedBoardId && restoredBoardReady ? connectionStatus : null}
         onToggleSidebar={() => setSidebarOpen((open) => !open)}
         onOpenInviteModal={setInviteModalBoardId}
         onGoHome={() => {
           setSelectedBoardId('')
           setSelectedBoardTitle('')
           setSelectedBoardVisibility(null)
+          setConnectionStatus(null)
         }}
         onReload={() => window.location.reload()}
       />
@@ -274,6 +282,7 @@ function WhiteboardApp() {
               accessToken={getAccessToken(selectedBoardId)}
               guestId={guestId}
               onRoleUpdate={handleRoleUpdate}
+              onConnectionStatusChange={setConnectionStatus}
             />
           ) : (
             <WelcomeScreen />

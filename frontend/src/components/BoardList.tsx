@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { Board } from '../hooks/useBoardSelector';
+import { LockIcon, UnlockIcon } from './ui';
 
 export interface BoardListProps {
   boards: Board[];
@@ -29,50 +30,104 @@ const BoardList: React.FC<BoardListProps> = ({
   onSelectBoard,
   onDeleteBoard,
 }) => {
+  const [openMenuBoardId, setOpenMenuBoardId] = useState<string | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+
+  useEffect(() => {
+    if (!openMenuBoardId) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (listRef.current && !listRef.current.contains(event.target as Node)) {
+        setOpenMenuBoardId(null);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenMenuBoardId(null);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuBoardId]);
+
   return (
-    <ul className="board-list" aria-label="ボード一覧">
+    <ul ref={listRef} className="board-list" aria-label="ボード一覧">
       {boards.length === 0 ? (
         <li className="no-boards">ボードがありません</li>
       ) : (
-        boards.map((board) => (
-          <li
-            key={board.id}
-            className={`board-item ${selectedBoardId === board.id ? 'active' : ''}`}
-          >
-            <button
-              type="button"
-              className="board-select-button"
-              onClick={() => onSelectBoard(board.id, board.visibility, board.title)}
-              aria-pressed={selectedBoardId === board.id}
-              aria-label={`${board.title}（${board.visibility === 'private' ? '非公開' : '公開'}）`}
+        boards.map((board) => {
+          const isMenuOpen = openMenuBoardId === board.id;
+          const isPrivate = board.visibility === 'private';
+
+          return (
+            <li
+              key={board.id}
+              className={`board-item ${selectedBoardId === board.id ? 'active' : ''} ${isMenuOpen ? 'menu-open' : ''}`}
             >
-              <span className="board-visibility-icon" aria-hidden="true">
-                {board.visibility === 'private' ? '🔒' : '🌐'}
-              </span>
-              <span className="board-details">
-                <span className="board-title">{board.title}</span>
-                <span className="board-meta">
-                  <span className="board-visibility-label">
-                    {board.visibility === 'private' ? '非公開' : '公開'}
-                  </span>
-                  <span className="board-updated-at">最終更新：{formatUpdatedAt(board.updated_at)}</span>
+              <button
+                type="button"
+                className="board-select-button"
+                onClick={() => {
+                  setOpenMenuBoardId(null);
+                  onSelectBoard(board.id, board.visibility, board.title);
+                }}
+                aria-pressed={selectedBoardId === board.id}
+                aria-label={`${board.title}（${isPrivate ? '非公開' : '公開'}）`}
+              >
+                <span className="board-visibility-icon" aria-hidden="true">
+                  {isPrivate ? <LockIcon size={16} /> : <UnlockIcon size={16} />}
                 </span>
-              </span>
-            </button>
-            <button
-              type="button"
-              className="btn-delete"
-              onClick={(e) => {
-                e.stopPropagation();
-                onDeleteBoard(board.id, board.title);
-              }}
-              aria-label={`「${board.title}」を削除`}
-              title="削除"
-            >
-              ✕
-            </button>
-          </li>
-        ))
+                <span className="board-details">
+                  <span className="board-title">{board.title}</span>
+                  <span className="board-meta">
+                    <span className="board-visibility-label">
+                      {isPrivate ? '非公開' : '公開'}
+                    </span>
+                    <span className="board-updated-at">{formatUpdatedAt(board.updated_at)}</span>
+                  </span>
+                </span>
+              </button>
+              <div className="board-menu-wrapper">
+                <button
+                  type="button"
+                  className="board-menu-trigger"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMenuBoardId((current) => (current === board.id ? null : board.id));
+                  }}
+                  aria-label={`「${board.title}」のメニュー`}
+                  aria-haspopup="menu"
+                  aria-expanded={isMenuOpen}
+                  title="メニュー"
+                >
+                  <span aria-hidden="true">…</span>
+                </button>
+                {isMenuOpen && (
+                  <div className="board-menu-popover" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="board-menu-item board-menu-item--danger"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenMenuBoardId(null);
+                        onDeleteBoard(board.id, board.title);
+                      }}
+                    >
+                      削除
+                    </button>
+                  </div>
+                )}
+              </div>
+            </li>
+          );
+        })
       )}
     </ul>
   );

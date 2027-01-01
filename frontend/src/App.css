@@ -14,13 +14,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
-  min-height: 64px;
-  padding: var(--space-3) var(--space-5);
+  gap: var(--space-3);
+  min-height: 56px;
+  padding: var(--space-2) var(--space-4);
   border-bottom: 1px solid var(--color-border);
-  background: rgb(255 255 255 / 92%);
-  box-shadow: var(--shadow-sm);
-  backdrop-filter: blur(12px);
+  background: var(--color-surface);
 }
 
 .header-left,
@@ -48,28 +46,27 @@
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text-primary);
-  font-size: 1.1rem;
   transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
 .sidebar-toggle:hover {
   border-color: var(--color-primary);
   background: var(--color-primary-light);
-  color: var(--color-primary);
+  color: var(--color-primary-hover);
 }
 
 .app-brand {
   flex: 0 0 auto;
   margin: 0;
   color: var(--color-text-primary);
-  font-size: 1.125rem;
+  font-size: var(--font-size-md);
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -88,14 +85,69 @@
   white-space: nowrap;
 }
 
+.header-connection-status,
 .role-badge,
 .invite-header-btn,
 .header-secondary-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 36px;
+  gap: var(--space-1);
+  min-height: 34px;
   white-space: nowrap;
+}
+
+.header-connection-status {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-background);
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.connection-status-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--color-text-secondary);
+}
+
+.header-connection-status.connected {
+  border-color: var(--color-primary-light);
+  background: var(--color-primary-light);
+  color: var(--color-primary-hover);
+}
+
+.header-connection-status.connected .connection-status-dot {
+  background: var(--color-primary);
+}
+
+.header-connection-status.connecting,
+.header-connection-status.syncing,
+.header-connection-status.reconnecting {
+  border-color: var(--color-border);
+  background: var(--color-background);
+  color: var(--color-text-primary);
+}
+
+.header-connection-status.connecting .connection-status-dot,
+.header-connection-status.syncing .connection-status-dot,
+.header-connection-status.reconnecting .connection-status-dot {
+  background: #9a7424;
+}
+
+.header-connection-status.disconnected {
+  border-color: var(--color-danger-light);
+  background: var(--color-danger-light);
+  color: var(--color-danger-hover);
+}
+
+.header-connection-status.disconnected .connection-status-dot {
+  background: var(--color-danger);
 }
 
 .role-badge {
@@ -108,9 +160,9 @@
 }
 
 .role-badge.editor {
-  border-color: #b8d7c0;
+  border-color: var(--color-primary-light);
   background: var(--color-primary-light);
-  color: #356044;
+  color: var(--color-primary-hover);
 }
 
 .role-badge.viewer {
@@ -121,7 +173,6 @@
 
 .invite-header-btn,
 .header-secondary-btn {
-  gap: var(--space-1);
   padding: 0 var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
@@ -134,7 +185,7 @@
 
 .invite-header-btn {
   border-color: var(--color-primary);
-  color: #52745d;
+  color: var(--color-primary);
 }
 
 .invite-header-btn:hover,
@@ -153,33 +204,43 @@
 }
 
 .sidebar {
-  z-index: 20;
-  flex: 0 0 280px;
-  width: 280px;
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 2100;
+  width: min(300px, 84vw);
+  max-width: 84vw;
+  height: 100%;
   min-width: 0;
   overflow: hidden;
+  border-right: 1px solid var(--color-border);
   background: var(--color-surface);
-  transition: flex-basis var(--transition-base), width var(--transition-base), transform var(--transition-base), opacity var(--transition-base);
+  box-shadow: var(--shadow-md);
+  transform: translateX(0);
+  opacity: 1;
+  transition: transform var(--transition-base), opacity var(--transition-base);
 }
 
 .sidebar.closed {
-  flex-basis: 0;
-  width: 0;
+  transform: translateX(-100%);
   opacity: 0;
   pointer-events: none;
-  transform: translateX(-12px);
 }
 
 main {
   position: relative;
   flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
 
 .sidebar-backdrop {
-  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 2050;
+  display: block;
+  background: transparent;
 }
 
 .welcome-screen {
@@ -218,7 +279,7 @@ main {
 }
 
 .tutorial-btn:hover {
-  background: #668c71;
+  background: var(--color-primary-hover);
   transform: translateY(-1px);
 }
 
@@ -301,7 +362,6 @@ main {
 
 @media (max-width: 900px) {
   .app-header {
-    min-height: 60px;
     padding: var(--space-2) var(--space-3);
   }
 
@@ -313,47 +373,10 @@ main {
     gap: var(--space-1);
   }
 
-  .app-brand {
-    font-size: 1rem;
-  }
-
   .board-title-chip {
     max-width: 28vw;
     padding-right: var(--space-2);
     padding-left: var(--space-2);
-  }
-
-  .sidebar {
-    position: absolute;
-    inset: 0 auto 0 0;
-    flex-basis: min(320px, 84vw);
-    width: min(320px, 84vw);
-    max-width: 84vw;
-    height: 100%;
-    overflow-y: auto;
-    background: var(--color-surface);
-    box-shadow: var(--shadow-md);
-    z-index: 2100;
-  }
-
-  .sidebar.closed {
-    flex-basis: min(320px, 84vw);
-    width: min(320px, 84vw);
-    transform: translateX(-100%);
-  }
-
-  .sidebar-backdrop {
-    position: absolute;
-    inset: 0;
-    z-index: 2050;
-    display: block;
-    background: rgb(36 43 38 / 28%);
-    opacity: 1;
-    transition: opacity var(--transition-base);
-  }
-
-  main {
-    width: 100%;
   }
 }
 
@@ -363,7 +386,6 @@ main {
   }
 
   .board-title-chip {
-    /* Reserve only the space left after the menu and brand. */
     flex: 1 1 0;
     width: 0;
   }
@@ -421,9 +443,14 @@ main {
     padding-left: var(--space-2);
   }
 
-  .role-badge {
-    min-height: 32px;
+  .header-connection-status {
+    min-height: 30px;
     margin-right: auto;
+    padding: 0 var(--space-2);
+  }
+
+  .role-badge {
+    min-height: 30px;
     padding: 0 var(--space-2);
   }
 

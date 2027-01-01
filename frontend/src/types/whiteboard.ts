@@ -54,4 +54,5 @@ export interface WhiteboardProps {
   guestId: string;
   accessToken?: string;
   onRoleUpdate?: (role: 'editor' | 'viewer') => void;
+  onConnectionStatusChange?: (status: ConnectionStatus) => void;
 }

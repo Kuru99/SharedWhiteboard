@@ -1,5 +1,15 @@
 import { useState } from 'react'
+import { connectionStatusLabels, type ConnectionStatus } from '../types/whiteboard'
 import type { BoardVisibility } from '../utils/appSession'
+import {
+  CheckIcon,
+  EyeIcon,
+  HomeIcon,
+  LinkIcon,
+  MenuIcon,
+  PencilIcon,
+  RefreshIcon,
+} from './ui'
 
 export interface AppHeaderProps {
   sidebarOpen: boolean
@@ -7,6 +17,7 @@ export interface AppHeaderProps {
   selectedBoardTitle: string
   selectedBoardVisibility: BoardVisibility | null
   currentRole: 'editor' | 'viewer' | null
+  connectionStatus?: ConnectionStatus | null
   onToggleSidebar: () => void
   onOpenInviteModal: (boardId: string) => void
   onGoHome: () => void
@@ -19,6 +30,7 @@ function AppHeader({
   selectedBoardTitle,
   selectedBoardVisibility,
   currentRole,
+  connectionStatus = null,
   onToggleSidebar,
   onOpenInviteModal,
   onGoHome,
@@ -53,13 +65,14 @@ function AppHeader({
     <header className="app-header">
       <div className="header-left">
         <button
+          type="button"
           className="sidebar-toggle"
           onClick={onToggleSidebar}
           aria-label="ホワイトボード一覧の表示切替"
           aria-expanded={sidebarOpen}
           title="ホワイトボード一覧の表示切替"
         >
-          <span aria-hidden="true">☰</span>
+          <MenuIcon size={18} />
         </button>
         <h1 className="app-brand">シェアホワ</h1>
         {selectedBoardId && (
@@ -69,46 +82,70 @@ function AppHeader({
         )}
       </div>
       <div className="header-actions">
+        {selectedBoardId && connectionStatus && (
+          <span
+            className={`header-connection-status ${connectionStatus}`}
+            data-connection-state={connectionStatus}
+            role="status"
+            aria-live="polite"
+            title={`接続状態：${connectionStatusLabels[connectionStatus]}`}
+          >
+            <span className="connection-status-dot" aria-hidden="true" />
+            <span className="connection-status-text">{connectionStatusLabels[connectionStatus]}</span>
+          </span>
+        )}
         {selectedBoardId && currentRole && (
           <span
             className={`role-badge ${currentRole}`}
             title={currentRole === 'editor' ? '編集者：描画できます' : '閲覧者：閲覧のみ可能'}
           >
-            {currentRole === 'editor' ? '✏️ 編集者' : '👁 閲覧者'}
+            {currentRole === 'editor' ? <PencilIcon size={14} /> : <EyeIcon size={14} />}
+            <span>{currentRole === 'editor' ? '編集者' : '閲覧者'}</span>
           </span>
         )}
         {selectedBoardId && selectedBoardVisibility === 'private' && currentRole === 'editor' && (
           <button
+            type="button"
             className="invite-header-btn"
             onClick={() => onOpenInviteModal(selectedBoardId)}
+            aria-label="招待リンクを共有"
             title="招待リンクを共有"
           >
-            <span aria-hidden="true">🔗</span><span className="header-action-label">招待</span>
+            <LinkIcon size={16} />
+            <span className="header-action-label">招待</span>
           </button>
         )}
         {selectedBoardId && selectedBoardVisibility === 'public' && (
           <button
+            type="button"
             className="invite-header-btn"
             onClick={copyBoardUrl}
+            aria-label={boardUrlCopied ? 'コピー済み' : 'ボードのURLをコピー'}
             title="ボードのURLをコピー"
           >
-            <span aria-hidden="true">{boardUrlCopied ? '✓' : '🔗'}</span>
+            {boardUrlCopied ? <CheckIcon size={16} /> : <LinkIcon size={16} />}
             <span className="header-action-label">{boardUrlCopied ? 'コピー済み' : 'ボードのURLをコピー'}</span>
           </button>
         )}
         <button
+          type="button"
           className="header-secondary-btn"
           onClick={onGoHome}
+          aria-label="ホームに戻る"
           title="ホームに戻る"
         >
-          <span aria-hidden="true">🏠</span><span className="header-action-label">ホーム</span>
+          <HomeIcon size={16} />
+          <span className="header-action-label">ホーム</span>
         </button>
         <button
+          type="button"
           className="header-secondary-btn"
           onClick={onReload}
+          aria-label="ページを再読み込み"
           title="ページを再読み込み"
         >
-          <span aria-hidden="true">🔄</span><span className="header-action-label">更新</span>
+          <RefreshIcon size={16} />
+          <span className="header-action-label">更新</span>
         </button>
       </div>
     </header>

@@ -1,8 +1,7 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   type Tool,
   type WhiteboardProps,
-  connectionStatusLabels,
 } from '../types/whiteboard';
 import { useWhiteboardConnection } from '../hooks/useWhiteboardConnection';
 import { useWhiteboardElements } from '../hooks/useWhiteboardElements';
@@ -20,7 +19,13 @@ import WhiteboardCanvas from './WhiteboardCanvas';
 import WhiteboardTextInput from './WhiteboardTextInput';
 import './Whiteboard.css';
 
-const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken = '', onRoleUpdate }) => {
+const Whiteboard: React.FC<WhiteboardProps> = ({
+  boardId,
+  guestId,
+  accessToken = '',
+  onRoleUpdate,
+  onConnectionStatusChange,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   // ホワイトボードの状態
@@ -179,6 +184,11 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     currentStrokeRef,
   });
 
+  // 接続状態を親（AppHeader）へ通知
+  useEffect(() => {
+    onConnectionStatusChange?.(connectionStatus);
+  }, [connectionStatus, onConnectionStatusChange]);
+
   // localStorage自動保存
   useWhiteboardPersistence({
     boardId,
@@ -189,14 +199,6 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
 
   return (
     <div className="whiteboard-wrapper">
-      <div
-        className={`connection-status ${connectionStatus}`}
-        data-connection-state={connectionStatus}
-        role="status"
-        aria-live="polite"
-      >
-        {connectionStatusLabels[connectionStatus]}
-      </div>
       {role !== 'viewer' && (
         <WhiteboardToolbar
           toolbarRef={toolbarRef}
