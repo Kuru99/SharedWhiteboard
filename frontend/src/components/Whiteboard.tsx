@@ -15,6 +15,11 @@ import {
   connectionStatusLabels,
 } from '../types/whiteboard';
 import { renderWhiteboardCanvas } from '../utils/canvasRenderer';
+import {
+  applyIncomingDrawStep,
+  applyIncomingText,
+  applyIncomingUndo,
+} from '../utils/whiteboardElements';
 import WhiteboardToolbar from './WhiteboardToolbar';
 import WhiteboardCanvas from './WhiteboardCanvas';
 import WhiteboardTextInput from './WhiteboardTextInput';
@@ -768,60 +773,15 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   // 3. WS受信ハンドラー
   // 座標はワールド座標（絶対値）で受信 → そのまま使用
   const handleIncomingDrawStep = (data: any) => {
-    const { id, undoOwner, x0, y0, x1, y1, color: strokeColor, width: strokeWidth } = data;
-    const undoId = typeof data.undoId === 'string' && data.undoId ? data.undoId : id;
-    setElements((prev) => {
-      const index = prev.findIndex((el) => el.id === id && el.undoOwner === undoOwner && el.undoId === undoId);
-      if (index !== -1) {
-        const line = prev[index] as LineElement;
-        const lastPoint = line.points[line.points.length - 1];
-        
-        // 履歴内で同じ線の連続セグメントだけをつなぎ、重複したセグメントは無視する
-        if (lastPoint && lastPoint.x === x0 && lastPoint.y === y0) {
-          const updated = { ...line };
-          updated.points = [...line.points, { x: x1, y: y1 }];
-          const next = [...prev];
-          next[index] = updated;
-          return next;
-        }
-        return prev;
-      } else {
-        return [
-          ...prev,
-          {
-            id,
-            type: 'line',
-            undoOwner,
-            undoId,
-            points: [
-              { x: x0, y: y0 },
-              { x: x1, y: y1 },
-            ],
-            color: strokeColor,
-            width: strokeWidth,
-          },
-        ];
-      }
-    });
+    setElements((prev) => applyIncomingDrawStep(prev, data));
   };
 
   const handleIncomingText = (data: any) => {
-    const { id, undoOwner, x, y, text, color: textColor, fontSize } = data;
-    const undoId = typeof data.undoId === 'string' && data.undoId ? data.undoId : id;
-    setElements((prev) => {
-      if (prev.some((el) => el.id === id && el.undoOwner === undoOwner && el.undoId === undoId)) return prev;
-      return [
-        ...prev,
-        { id, type: 'text', undoOwner, undoId, x, y, text, color: textColor, fontSize },
-      ];
-    });
+    setElements((prev) => applyIncomingText(prev, data));
   };
 
   const handleIncomingUndo = (id: string, undoOwner: string, undoId: string) => {
-    const targetUndoId = undoId || id;
-    setElements((prev) => prev.filter((el) => (
-      el.id !== id || el.undoOwner !== undoOwner || el.undoId !== targetUndoId
-    )));
+    setElements((prev) => applyIncomingUndo(prev, id, undoOwner, undoId));
   };
 
   // 4. Pointer Eventsによるマウス・タッチ操作
