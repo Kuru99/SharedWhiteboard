@@ -3,51 +3,20 @@ import Whiteboard from './components/Whiteboard'
 import BoardSelector from './components/BoardSelector'
 import JoinBoardModal from './components/JoinBoardModal'
 import InviteModal from './components/InviteModal'
+import AppHeader from './components/AppHeader'
+import WelcomeScreen from './components/WelcomeScreen'
 import AdminPage from './admin/AdminPage'
+import {
+  type BoardVisibility,
+  getOrCreateGuestId,
+  getAccessToken,
+  setAccessToken,
+  getApiHost,
+  joinPublicBoard,
+} from './utils/appSession'
 import './App.css'
 
-// ゲストIDをlocalStorageで管理
-function getOrCreateGuestId(): string {
-  const key = 'sharedwhiteboard_guest_id'
-  let id = localStorage.getItem(key)
-  if (!id) {
-    id = `guest-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
-    localStorage.setItem(key, id)
-  }
-  return id
-}
-
-// アクセストークン管理（ボードIDごと）
-function getAccessToken(boardId: string): string {
-  return sessionStorage.getItem(`board_token_${boardId}`) || ''
-}
-function setAccessToken(boardId: string, token: string) {
-  sessionStorage.setItem(`board_token_${boardId}`, token)
-}
-
-async function joinPublicBoard(boardId: string): Promise<{ accessToken: string; role: 'editor' | 'viewer' }> {
-  const res = await fetch(`${getApiHost()}/api/boards/join`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ board_id: boardId, guest_id: guestId }),
-  })
-  if (!res.ok) {
-    throw new Error(`Public board session creation failed: ${res.status}`)
-  }
-  const data = await res.json()
-  return { accessToken: data.access_token, role: data.role }
-}
-
-type BoardVisibility = 'public' | 'private'
-
 const guestId = getOrCreateGuestId()
-
-const getApiHost = () => {
-  const envHost = import.meta.env.VITE_API_BASE_URL
-  if (envHost && envHost !== '') return envHost
-  const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:'
-  return `${protocol}//${window.location.hostname}:8000`
-}
 
 function WhiteboardApp() {
   const [selectedBoardId, setSelectedBoardId] = useState(() => {
@@ -69,9 +38,7 @@ function WhiteboardApp() {
   })
   const [restoredBoardReady, setRestoredBoardReady] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [tutorialOpen, setTutorialOpen] = useState(false)
   const [selectedBoardTitle, setSelectedBoardTitle] = useState('')
-  const [boardUrlCopied, setBoardUrlCopied] = useState(false)
 
   // 招待URLの処理
   const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(null)
@@ -107,7 +74,7 @@ function WhiteboardApp() {
         const board = await res.json()
         const visibility: BoardVisibility = board.visibility === 'private' ? 'private' : 'public'
         if (visibility === 'public') {
-          const session = await joinPublicBoard(boardId)
+          const session = await joinPublicBoard(boardId, guestId)
           if (cancelled) return
           setAccessToken(boardId, session.accessToken)
           setCurrentRole(session.role)
@@ -199,7 +166,7 @@ function WhiteboardApp() {
     }
     if (visibility === 'public') {
       try {
-        const session = await joinPublicBoard(boardId)
+        const session = await joinPublicBoard(boardId, guestId)
         setAccessToken(boardId, session.accessToken)
         setCurrentRole(session.role)
       } catch (e) {
@@ -242,29 +209,6 @@ function WhiteboardApp() {
     })()
   }, [handleBoardSelect])
 
-  const copyBoardUrl = async () => {
-    const boardUrl = `${window.location.origin}${window.location.pathname}?boardId=${encodeURIComponent(selectedBoardId)}`
-    try {
-      if (!navigator.clipboard) throw new Error('Clipboard API is unavailable')
-      await navigator.clipboard.writeText(boardUrl)
-    } catch {
-      const input = document.createElement('textarea')
-      input.value = boardUrl
-      input.style.position = 'fixed'
-      input.style.opacity = '0'
-      document.body.appendChild(input)
-      input.select()
-      const copied = document.execCommand('copy')
-      document.body.removeChild(input)
-      if (!copied) {
-        alert('URLをコピーできませんでした。')
-        return
-      }
-    }
-    setBoardUrlCopied(true)
-    window.setTimeout(() => setBoardUrlCopied(false), 2000)
-  }
-
   const handleJoinSuccess = useCallback((boardId: string, token: string, role: 'editor' | 'viewer') => {
     setAccessToken(boardId, token)
     setCurrentRole(role)
@@ -297,72 +241,21 @@ function WhiteboardApp() {
 
   return (
     <div className="app-container">
-      <header className="app-header">
-        <div className="header-left">
-          <button
-            className="sidebar-toggle"
-            onClick={() => setSidebarOpen((open) => !open)}
-            aria-label="ホワイトボード一覧の表示切替"
-            aria-expanded={sidebarOpen}
-            title="ホワイトボード一覧の表示切替"
-          >
-            <span aria-hidden="true">☰</span>
-          </button>
-          <h1 className="app-brand">シェアホワ</h1>
-          {selectedBoardId && (
-            <span className="board-title-chip" title={selectedBoardTitle || selectedBoardId}>
-              {selectedBoardTitle || selectedBoardId}
-            </span>
-          )}
-        </div>
-        <div className="header-actions">
-          {selectedBoardId && currentRole && (
-            <span
-              className={`role-badge ${currentRole}`}
-              title={currentRole === 'editor' ? '編集者：描画できます' : '閲覧者：閲覧のみ可能'}
-            >
-              {currentRole === 'editor' ? '✏️ 編集者' : '👁 閲覧者'}
-            </span>
-          )}
-          {selectedBoardId && selectedBoardVisibility === 'private' && currentRole === 'editor' && (
-            <button
-              className="invite-header-btn"
-              onClick={() => setInviteModalBoardId(selectedBoardId)}
-              title="招待リンクを共有"
-            >
-              <span aria-hidden="true">🔗</span><span className="header-action-label">招待</span>
-            </button>
-          )}
-          {selectedBoardId && selectedBoardVisibility === 'public' && (
-            <button
-              className="invite-header-btn"
-              onClick={copyBoardUrl}
-              title="ボードのURLをコピー"
-            >
-              <span aria-hidden="true">{boardUrlCopied ? '✓' : '🔗'}</span>
-              <span className="header-action-label">{boardUrlCopied ? 'コピー済み' : 'ボードのURLをコピー'}</span>
-            </button>
-          )}
-          <button
-            className="header-secondary-btn"
-            onClick={() => {
-              setSelectedBoardId('')
-              setSelectedBoardTitle('')
-              setSelectedBoardVisibility(null)
-            }}
-            title="ホームに戻る"
-          >
-            <span aria-hidden="true">🏠</span><span className="header-action-label">ホーム</span>
-          </button>
-          <button
-            className="header-secondary-btn"
-            onClick={() => window.location.reload()}
-            title="ページを再読み込み"
-          >
-            <span aria-hidden="true">🔄</span><span className="header-action-label">更新</span>
-          </button>
-        </div>
-      </header>
+      <AppHeader
+        sidebarOpen={sidebarOpen}
+        selectedBoardId={selectedBoardId}
+        selectedBoardTitle={selectedBoardTitle}
+        selectedBoardVisibility={selectedBoardVisibility}
+        currentRole={currentRole}
+        onToggleSidebar={() => setSidebarOpen((open) => !open)}
+        onOpenInviteModal={setInviteModalBoardId}
+        onGoHome={() => {
+          setSelectedBoardId('')
+          setSelectedBoardTitle('')
+          setSelectedBoardVisibility(null)
+        }}
+        onReload={() => window.location.reload()}
+      />
       <div className="main-content">
         <aside className={`sidebar ${sidebarOpen ? 'open' : 'closed'}`}>
           <BoardSelector
@@ -383,38 +276,7 @@ function WhiteboardApp() {
               onRoleUpdate={handleRoleUpdate}
             />
           ) : (
-            <div className="welcome-screen">
-              <h2>シェアホワ へようこそ！</h2>
-              <p>左上の「☰」メニューを開いて、ホワイトボードを選択または新規作成してください。</p>
-
-              <button
-                className="tutorial-btn"
-                onClick={() => setTutorialOpen(true)}
-              >
-                📖 操作チュートリアルを見る
-              </button>
-
-              {tutorialOpen && (
-                <div className="tutorial-modal-overlay" onClick={() => setTutorialOpen(false)}>
-                  <div className="tutorial-modal-content" onClick={(e) => e.stopPropagation()}>
-                    <h3>🎨 操作チュートリアル</h3>
-                    <ul className="tutorial-list">
-                      <li><strong>基本操作:</strong> 左上の「☰」からボードを作成，または選択してお絵描きスタート！</li>
-                      <li><strong>パブリック / プライベート:</strong> ボード作成時に公開範囲を選択できます。プライベートはパスワードで入室。</li>
-                      <li><strong>招待リンク:</strong> 編集者は「🔗 招待」ボタンから招待URLを共有できます。</li>
-                      <li><strong>パレットの移動:</strong> パレット内の「🔒」を押すと，パレットが移動モードになり，自由にドラッグして移動できます．</li>
-                      <li><strong>ツールの非表示:</strong> パレットが邪魔な時は「非表示」をタップ．画面右上の「表示」で元に戻せます．</li>
-                      <li><strong>画面の移動:</strong> PCは右クリックでドラッグ，スマホは「2本指」でのドラッグで画面を移動できます．</li>
-                      <li><strong>ペンと消しゴム:</strong> ✏️と🧽を押すと，それぞれ描画モードと消しゴムモードになります．</li>
-                      <li><strong>テキスト入力:</strong> 「🔤」をタップすると，文字をキーボード入力できるようになります．</li>
-                    </ul>
-                    <button className="tutorial-close-btn" onClick={() => setTutorialOpen(false)}>
-                      閉じる
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
+            <WelcomeScreen />
           )}
         </main>
       </div>
