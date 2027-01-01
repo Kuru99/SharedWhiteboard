@@ -1,13 +1,13 @@
 :root {
   /* Color roles */
-  --color-primary: #789681;
-  --color-primary-hover: #678370;
+  --color-primary: #4e6b57;
+  --color-primary-hover: #3f5948;
   --color-primary-light: #dceadf;
   --color-background: #faf9f6;
   --color-surface: #ffffff;
   --color-canvas: #ffffff;
   --color-text-primary: #292d2a;
-  --color-text-secondary: #777a72;
+  --color-text-secondary: #5d6158;
   --color-border: #e8e8e1;
   --color-danger: #dc5b5b;
   --color-danger-hover: #c94f4f;
