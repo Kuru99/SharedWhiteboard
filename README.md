@@ -2,12 +2,12 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**シェアホワ** は、複数人が同じホワイトボード上でリアルタイムに描画・編集できるWebアプリケーションです。ボードのURLや招待リンクを共有することで、離れた場所にいるユーザーとも同じボードを利用できます。
+**シェアホワ** は，複数人が同じホワイトボード上でリアルタイムに描画・編集できるWebアプリケーションです．ボードのURLや招待リンクを共有することで，離れた場所にいるユーザーとも同じボードを利用できます．
 
 - **公開サイト:** https://kuru99.github.io/SharedWhiteboard/
 - **リポジトリ:** https://github.com/Kuru99/SharedWhiteboard
 
-> **稼働について:** 公開環境はRenderの無料プランを利用しています。無料枠の制限やインスタンスの起動状態などにより、アクセスやボード作成に時間がかかったり、利用できなくなったりする場合があります。
+> **稼働について:** 公開環境はRenderの無料プランを利用しています．無料枠の制限やインスタンスの起動状態などにより，アクセスやボード作成に時間がかかったり，利用できなくなったりする場合があります．
 
 ---
 
@@ -39,11 +39,11 @@
 
 ## 画面・操作
 
-1. 公開サイトを開き、ボード一覧から既存のボードを選択するか、新しいボードを作成します。
-2. 公開ボードは参加時に編集用セッションが発行されます。
-3. プライベートボードでは、編集用または閲覧用パスワードを入力して参加します。
-4. プライベートボードの編集者は、編集者用・閲覧者用の招待リンクを発行できます。
-5. 公開ボードはボードURL、プライベートボードは招待リンクを共有して他のユーザーを招待できます。
+1. 公開サイトを開き，ボード一覧から既存のボードを選択するか，新しいボードを作成します．
+2. 公開ボードは参加時に編集用セッションが発行されます．
+3. プライベートボードでは，編集用または閲覧用パスワードを入力して参加します．
+4. プライベートボードの編集者は，編集者用・閲覧者用の招待リンクを発行できます．
+5. 公開ボードはボードURL，プライベートボードは招待リンクを共有して他のユーザーを招待できます．
 
 ### 公開ボードとプライベートボード
 
@@ -52,7 +52,7 @@
 | 公開ボード | ボードを選択して参加 | 参加者は編集可能 |
 | プライベートボード | パスワードまたは招待リンク | 編集者・閲覧者を区別 |
 
-プライベートボードの作成時には、編集用パスワードと閲覧用パスワードが自動生成されます。作成直後に表示されるため、必要な相手に安全な方法で共有してください。
+プライベートボードの作成時には，編集用パスワードと閲覧用パスワードが自動生成されます．作成直後に表示されるため，必要な相手に安全な方法で共有してください．
 
 ## システム構成
 
@@ -89,26 +89,28 @@
 
 ### フロントエンド
 
-ReactとTypeScriptで画面を構成し、HTML Canvasを使って描画します。ユーザー操作に応じて描画データをWebSocketでバックエンドへ送信し、他の参加者から届いたデータをCanvasへ反映します。
+ReactとTypeScriptで画面を構成し，HTML Canvasを使って描画します．ユーザー操作に応じて描画データをWebSocketでバックエンドへ送信し，他の参加者から届いたデータをCanvasへ反映します．
 
 ### バックエンド
 
-GoでHTTP APIとWebSocketサーバーを実装しています。ボードの作成・参加・削除や、セッションの検証、描画データの保存・配信を担当します。
+GoでHTTP APIとWebSocketサーバーを実装しています．ボードの作成・参加・削除や，セッションの検証，描画データの保存・配信を担当します．
 
 ### Redis
 
-ボード情報や描画状態などの共有データを保存します。また、Pub/Subを利用して、あるバックエンドインスタンスで受け取った描画データを他のインスタンスにも配信します。
+ボード情報や描画状態などの共有データを保存します．また，Pub/Subを利用して，あるバックエンドインスタンスで受け取った描画データを他のインスタンスにも配信します．
 
 ## 技術スタック
 
 | 分類 | 技術 |
 |---|---|
-| フロントエンド | React 18、TypeScript、Vite |
+| フロントエンド | React 18，TypeScript，Vite |
 | 描画 | HTML Canvas |
 | バックエンド | Go 1.22 |
-| HTTP / WebSocket | Go net/http、Gorilla WebSocket |
-| データストア・メッセージ配信 | Redis 7、go-redis |
+| HTTP / WebSocket | Go net/http，Gorilla WebSocket |
+| データストア・メッセージ配信 | Redis 7，go-redis |
 | ID生成 | google/uuid |
+| テスト | Vitest（フロントエンド単体），Go testing（単体・API・統合），Playwright（E2E） |
+| CI/CD | GitHub Actions |
 | ローカルRedis・テスト環境 | Docker Compose |
 | フロントエンド公開 | GitHub Pages |
 | バックエンド公開 | Render |
@@ -117,66 +119,66 @@ GoでHTTP APIとWebSocketサーバーを実装しています。ボードの作�
 
 ### WebSocketによる描画同期
 
-ブラウザはボードIDとアクセストークンを指定してWebSocket接続を行います。接続時にバックエンドがセッションを検証し、参加者のロールをクライアントへ通知します。
+ブラウザはボードIDとアクセストークンを指定してWebSocket接続を行います．接続時にバックエンドがセッションを検証し，参加者のロールをクライアントへ通知します．
 
-描画操作などのメッセージはJSON形式で送受信します。サーバー側では接続先のボードIDをメッセージに付与し、メッセージの種類に応じて状態を更新します。
+描画操作などのメッセージはJSON形式で送受信します．サーバー側では接続先のボードIDをメッセージに付与し，メッセージの種類に応じて状態を更新します．
 
 ### Redis Pub/Subによる配信
 
-描画状態を更新した後、RedisのPub/Subチャンネル `whiteboard-draw` にメッセージをPublishします。各バックエンドインスタンスは同チャンネルをSubscribeしており、受信したメッセージを自分に接続している該当ボードのWebSocketクライアントへ配信します。
+描画状態を更新した後，RedisのPub/Subチャンネル `whiteboard-draw` にメッセージをPublishします．各バックエンドインスタンスは同チャンネルをSubscribeしており，受信したメッセージを自分に接続している該当ボードのWebSocketクライアントへ配信します．
 
-これにより、同じRedisを利用する複数のバックエンドインスタンスに接続が分散していても、インスタンスをまたいだ描画共有ができます。
+これにより，同じRedisを利用する複数のバックエンドインスタンスに接続が分散していても，インスタンスをまたいだ描画共有ができます．
 
-ボード削除時には `whiteboard-board-deleted` チャンネルで通知し、各インスタンスが該当ボードのWebSocket接続を閉じます。
+ボード削除時には `whiteboard-board-deleted` チャンネルで通知し，各インスタンスが該当ボードのWebSocket接続を閉じます．
 
 ### 描画状態とUndo履歴
 
-- ボードごとの描画状態はRedisのリストに保存します。
-- 新しく接続したユーザーには、保存済みの描画メッセージを送信してボードの状態を復元します。
-- Undo履歴はGuestIDごとに分けて管理し、他のユーザーの操作履歴を誤って取り消さないようにしています。
-- Undo履歴は最大50操作を保持しています。
-- 描画状態の更新やUndo処理にはRedis Luaスクリプトを利用し、関連するRedis操作をサーバー側でまとめて実行します。
+- ボードごとの描画状態はRedisのリストに保存します．
+- 新しく接続したユーザーには，保存済みの描画メッセージを送信してボードの状態を復元します．
+- Undo履歴はGuestIDごとに分けて管理し，他のユーザーの操作履歴を誤って取り消さないようにしています．
+- Undo履歴は最大50操作を保持しています．
+- 描画状態の更新やUndo処理にはRedis Luaスクリプトを利用し，関連するRedis操作をサーバー側でまとめて実行します．
 
 ## 認証・権限管理
 
-本アプリケーションではアカウント登録を行わず、ブラウザごとのGuestIDとトークンを使って利用者・権限を管理します。
+本アプリケーションではアカウント登録を行わず，ブラウザごとのGuestIDとトークンを使って利用者・権限を管理します．
 
 | トークン | 用途 | 保存・管理 |
 |---|---|---|
 | GuestID | ブラウザ上の利用者識別 | フロントエンドのlocalStorage |
-| Owner Token | ボード作成者による削除権限の確認 | フロントエンドのlocalStorage。RedisにはSHA-256ハッシュを保存 |
-| Session Token | ボードへのアクセスとロールの確認 | Redisに保存。フロントエンドではsessionStorageを使用 |
+| Owner Token | ボード作成者による削除権限の確認 | フロントエンドのlocalStorage．RedisにはSHA-256ハッシュを保存 |
+| Session Token | ボードへのアクセスとロールの確認 | Redisに保存．フロントエンドではsessionStorageを使用 |
 | Invite Token | 招待リンクから参加セッションを発行 | Redisに保存 |
 
 ### ロール
 
-- **Editor:** 描画・テキスト追加・Undo・全消去などの編集操作が可能です。
-- **Viewer:** ボードの閲覧が可能です。描画・テキスト追加・Undo・全消去のメッセージはサーバー側で拒否します。
+- **Editor:** 描画・テキスト追加・Undo・全消去などの編集操作が可能です．
+- **Viewer:** ボードの閲覧が可能です．描画・テキスト追加・Undo・全消去のメッセージはサーバー側で拒否します．
 
 ### セッション
 
-Session TokenにはボードID、ロール、GuestIDを紐付け、Redisに30日間保存します。WebSocket接続時にはサーバー側でトークンを検証し、クライアントから申告されたロールだけで権限を判断しない構成です。
+Session TokenにはボードID，ロール，GuestIDを紐付け，Redisに30日間保存します．WebSocket接続時にはサーバー側でトークンを検証し，クライアントから申告されたロールだけで権限を判断しない構成です．
 
 ### ボード削除
 
-通常のボード削除では、作成時に発行したOwner Tokenを検証します。RedisにはトークンそのものではなくSHA-256ハッシュを保存し、作成者本人であることを確認します。
+通常のボード削除では，作成時に発行したOwner Tokenを検証します．RedisにはトークンそのものではなくSHA-256ハッシュを保存し，作成者本人であることを確認します．
 
-管理者向け操作は別途 `ADMIN_TOKEN` によって保護しています。
+管理者向け操作は別途 `ADMIN_TOKEN` によって保護しています．
 
-> **共有時の注意:** 招待リンクを知っている人は、そのリンクに設定されたロールで参加できます。招待リンクはボードが削除されるまで有効で、現状は個別に失効させる機能や有効期限を設けていません。取り扱いには注意してください。
+> **共有時の注意:** 招待リンクを知っている人は，そのリンクに設定されたロールで参加できます．招待リンクはボードが削除されるまで有効で，現状は個別に失効させる機能や有効期限を設けていません．取り扱いには注意してください．
 
 ## API
 
-ベースURLはバックエンドのURLです。以下は現行実装の主なエンドポイントです。
+ベースURLはバックエンドのURLです．以下は現行実装の主なエンドポイントです．
 
 ### ボード
 
 | Method | Endpoint | 説明 |
 |---|---|---|
-| GET | `/api/boards` | ボード一覧を取得。通常は公開ボード、`ownerId` 指定時は該当Ownerのプライベートボードも取得 |
+| GET | `/api/boards` | ボード一覧を取得．通常は公開ボード，`ownerId` 指定時は該当Ownerのプライベートボードも取得 |
 | POST | `/api/boards/create` | ボードを作成 |
 | POST | `/api/boards/delete` | Owner Tokenを検証してボードを削除 |
-| POST | `/api/boards/join` | 公開ボードまたはパスワード付きボードに参加し、Session Tokenを発行 |
+| POST | `/api/boards/join` | 公開ボードまたはパスワード付きボードに参加し，Session Tokenを発行 |
 | GET | `/api/boards/info?boardId={id}` | ボードの公開情報を取得 |
 
 ### 招待
@@ -184,7 +186,7 @@ Session TokenにはボードID、ロール、GuestIDを紐付け、Redisに30日
 | Method | Endpoint | 説明 |
 |---|---|---|
 | POST | `/api/boards/invite/create` | Editor権限を持つユーザーが招待リンクを発行 |
-| POST | `/api/boards/invite/use` | 招待トークンを利用して参加し、Session Tokenを発行 |
+| POST | `/api/boards/invite/use` | 招待トークンを利用して参加し，Session Tokenを発行 |
 
 ### 管理者
 
@@ -193,7 +195,7 @@ Session TokenにはボードID、ロール、GuestIDを紐付け、Redisに30日
 | GET | `/api/admin/boards` | 公開・プライベートを含む全ボードを取得 |
 | POST | `/api/admin/boards/delete` | 管理者権限でボードを削除 |
 
-管理者APIには管理者トークンが必要です。
+管理者APIには管理者トークンが必要です．
 
 ### WebSocket
 
@@ -201,12 +203,18 @@ Session TokenにはボードID、ロール、GuestIDを紐付け、Redisに30日
 |---|---|
 | `/ws?boardId={id}&accessToken={token}` | ボードへのWebSocket接続 |
 
-WebSocketの接続時にSession Tokenを検証します。主なメッセージ種別は `draw_step`、`text`、`undo`、`clear` です。
+WebSocketの接続時にSession Tokenを検証します．主なメッセージ種別は `draw_step`，`text`，`undo`，`clear` です．
 
 ## ディレクトリ構成
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       ├── frontend-test.yml      # フロントエンド単体テスト・ビルド
+│       ├── go-test.yml            # バックエンドテスト
+│       ├── e2e-test.yml           # Playwright E2Eテスト
+│       └── deploy-frontend.yml    # GitHub Pagesデプロイ
 ├── backend/
 │   ├── main.go                    # サーバー起動・ルーティング・Redis接続
 │   ├── handlers.go                # ボード・招待関連API
@@ -220,10 +228,18 @@ WebSocketの接続時にSession Tokenを検証します。主なメッセージ�
 ├── frontend/
 │   ├── src/
 │   │   ├── components/            # ボード選択・描画・各種モーダル
+│   │   ├── hooks/                 # 描画・通信・状態管理などのカスタムフック
+│   │   ├── utils/                 # 描画・要素更新ロジックと単体テスト
+│   │   │   ├── canvasRenderer.ts
+│   │   │   ├── canvasRenderer.test.ts
+│   │   │   ├── whiteboardElements.ts
+│   │   │   └── whiteboardElements.test.ts
 │   │   ├── admin/                 # 管理者ページ
 │   │   └── App.tsx
 │   ├── .env.example
+│   ├── vitest.config.ts
 │   └── package.json
+├── e2e/                           # Playwright E2Eテスト
 ├── docker-compose.yml             # 開発用Redis・テスト用Redis
 ├── render.yaml                    # Renderデプロイ設定
 └── README.md
@@ -235,17 +251,17 @@ WebSocketの接続時にSession Tokenを検証します。主なメッセージ�
 
 - Go 1.22
 - Node.js / npm
-- Docker Desktop（Redisの起動と統合テストに使用）
+- Docker Desktop（Redisの起動に使用）
 
 ### Redisの起動
 
-リポジトリのルートディレクトリで実行します。
+リポジトリのルートディレクトリで実行します．
 
 ```bash
 docker compose up -d redis
 ```
 
-開発用Redisは `localhost:6379` で起動します。
+開発用Redisは `localhost:6379` で起動します．
 
 ### バックエンドの起動
 
@@ -255,7 +271,7 @@ go mod download
 go run .
 ```
 
-デフォルトでは `localhost:8000` で起動します。Redisの接続先は環境変数で変更できます。
+デフォルトでは `localhost:8000` で起動します．Redisの接続先は環境変数で変更できます．
 
 ### フロントエンドの起動
 
@@ -264,29 +280,55 @@ cd frontend
 npm install
 ```
 
-`frontend/.env.example` を参考に、接続先を設定した `.env` を用意してから起動します。
+`frontend/.env.local`（または `.env`）に接続先として `VITE_API_BASE_URL=http://localhost:8000` と `VITE_WS_BASE_URL=ws://localhost:8000` を設定してから起動します．
 
 ```bash
 npm run dev
 ```
 
-> **ローカル開発時の注意:** 現在のWebSocketサーバーはOriginとして `https://kuru99.github.io` のみを許可しています。そのため、Viteのローカル開発サーバーからWebSocket接続するとOriginチェックで拒否されます。ローカルでフロントエンドから接続する場合は、開発用Originを許可する設定が別途必要です。
+> **ローカル開発時の注意:** WebSocketサーバーは `ALLOWED_ORIGINS` が未設定の場合，`https://kuru99.github.io` のみを許可します．ローカル開発サーバーから接続する場合は，バックエンド起動時に `ALLOWED_ORIGINS=http://localhost:5173` のように許可するOriginを指定してください（カンマ区切りで複数指定可能，`*` は不可）．
 
 ## GitHub Actionsによるテスト
 
-バックエンドのテストはGitHub Actions上で実行します。テスト実行時にGitHub-hosted runner（Ubuntu）上へRedis 7のサービスコンテナを起動するため、開発者のローカル環境にRedisを用意する必要はありません。
+テストはGitHub Actions上で自動実行します．
 
-### 実行タイミング
+### ワークフロー一覧
 
-`.github/workflows/go-test.yml` で次のタイミングにテストを実行するよう設定しています。
+| Workflow | ファイル | 内容 |
+|---|---|---|
+| Frontend Build | `.github/workflows/frontend-test.yml` | Vitestによる単体テストとフロントエンドビルド |
+| Go Tests | `.github/workflows/go-test.yml` | Redis 7サービスコンテナを利用したバックエンドテスト |
+| E2E Tests | `.github/workflows/e2e-test.yml` | PlaywrightによるE2Eテスト |
+| Deploy Frontend | `.github/workflows/deploy-frontend.yml` | GitHub Pagesへのフロントエンドデプロイ |
 
-- `aaa` ブランチへのPush
+### フロントエンド単体テスト・ビルド
+
+`.github/workflows/frontend-test.yml` では，Node.js 20をセットアップして依存関係をインストールした後，次の処理を実行します．
+
+- `npm run test`: Vitestによる単体テストを実行（`whiteboardElements.ts` / `canvasRenderer.ts`）
+- `npm run build`: TypeScriptの型チェックとViteビルドを実行
+
+実行タイミングは次のとおりです．
+
+- `dev` ブランチへのPush
 - `main` ブランチを対象とするPull Request
 - GitHub Actions画面からの手動実行（`workflow_dispatch`）
 
-### テスト内容
+### バックエンドテスト
 
-WorkflowではGo 1.22をセットアップし、Redis 7のサービスコンテナを起動して、次のコマンドですべてのテストを実行します。
+バックエンドのテストはGitHub Actions上で実行します．テスト実行時にGitHub-hosted runner（Ubuntu）上へRedis 7のサービスコンテナを起動するため，開発者のローカル環境にRedisを用意する必要はありません．
+
+#### 実行タイミング
+
+`.github/workflows/go-test.yml` で次のタイミングにテストを実行するよう設定しています．
+
+- `dev` ブランチへのPush
+- `main` ブランチを対象とするPull Request
+- GitHub Actions画面からの手動実行（`workflow_dispatch`）
+
+#### テスト内容
+
+WorkflowではGo 1.22をセットアップし，Redis 7のサービスコンテナを起動して，次のコマンドですべてのテストを実行します．
 
 ```bash
 go test -tags="api integration" -race -count=1 -cover ./...
@@ -298,9 +340,13 @@ go test -tags="api integration" -race -count=1 -cover ./...
 - `-count=1`: キャッシュを使わず毎回テストを実行
 - `-cover`: テストカバレッジを計測
 
-テスト用RedisはWorkflow内で `localhost:6380` として公開され、`REDIS_TEST_ADDR` に接続先を設定します。テストはGitHub Actionsの実行環境内で完結し、Render上の本番Redisには接続しません。
+テスト用RedisはWorkflow内で `localhost:6380` として公開され，`REDIS_TEST_ADDR` に接続先を設定します．テストはGitHub Actionsの実行環境内で完結し，Render上の本番Redisには接続しません．
 
-実行結果はリポジトリの [Actions](https://github.com/Kuru99/SharedWhiteboard/actions) から確認できます。各PushやPull Requestに対応するWorkflowを開くと、テスト結果と実行ログを確認できます。
+### E2Eテスト
+
+`.github/workflows/e2e-test.yml` でPlaywrightを用いたE2Eテストを実行します．
+
+実行結果はリポジトリの [Actions](https://github.com/Kuru99/SharedWhiteboard/actions) から確認できます．各PushやPull Requestに対応するWorkflowを開くと，テスト結果と実行ログを確認できます．
 
 ## 環境変数
 
@@ -309,10 +355,11 @@ go test -tags="api integration" -race -count=1 -cover ./...
 | 変数 | 説明 | デフォルト |
 |---|---|---|
 | `PORT` | HTTPサーバーの待受ポート | `8000` |
-| `REDIS_URL` | Redis接続URL。設定されている場合はこちらを優先 | 未設定 |
+| `REDIS_URL` | Redis接続URL．設定されている場合はこちらを優先 | 未設定 |
 | `REDIS_HOST` | Redisホスト | `localhost` |
 | `REDIS_PORT` | Redisポート | `6379` |
 | `REDIS_PASSWORD` | Redisパスワード | 空 |
+| `ALLOWED_ORIGINS` | WebSocket接続を許可するOrigin（カンマ区切り，`*` は不可） | 未設定時は `https://kuru99.github.io` のみ許可 |
 | `ADMIN_TOKEN` | 管理者APIの認証トークン | 未設定 |
 
 ### フロントエンド
@@ -321,15 +368,13 @@ go test -tags="api integration" -race -count=1 -cover ./...
 |---|---|
 | `VITE_API_BASE_URL` | HTTP APIのベースURL |
 | `VITE_WS_BASE_URL` | WebSocketのベースURL |
-| `VITE_BASE_URL` | Viteのベースパス。GitHub Pagesでは `/SharedWhiteboard/` |
 
-フロントエンドの環境変数はビルド成果物に含まれるため、秘密情報を設定しないでください。管理者トークンなどの秘密情報はバックエンド側で管理します。
+フロントエンドの環境変数はビルド成果物に含まれるため，秘密情報を設定しないでください．管理者トークンなどの秘密情報はバックエンド側で管理します．
 
 ## ライセンス
 
 [MIT License](LICENSE)
 
-## 👤 作者
 ## 作者
 
 - [kuru99](https://github.com/Kuru99)
