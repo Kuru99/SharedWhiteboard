@@ -44,6 +44,49 @@ MIT License
 
 ---
 
+## ローカル開発環境
+
+本番環境とは独立して、ローカルの Redis・Go バックエンド・フロントエンドを起動します。`frontend/.env.local` は API と WebSocket の接続先を localhost に設定し、Git の追跡対象外です。既存の `frontend/.env` は変更しません。
+
+### ターミナル1：Redis
+
+リポジトリのルートで実行します。
+
+```powershell
+docker compose up -d redis
+docker compose exec redis redis-cli ping
+```
+
+`PONG` が返れば、ローカル Redis（`localhost:6379`）に接続できています。
+
+### ターミナル2：Go バックエンド
+
+リポジトリのルートで実行します。`REDIS_URL` は必ず解除して、バックエンドがローカル Redis を使うようにします。
+
+```powershell
+cd backend
+$env:PORT = "8000"
+$env:REDIS_HOST = "127.0.0.1"
+$env:REDIS_PORT = "6379"
+Remove-Item Env:REDIS_URL -ErrorAction SilentlyContinue
+go run .
+```
+
+### ターミナル3：フロントエンド
+
+リポジトリのルートで実行します。`.env.local` を使い、プロセス環境変数が設定済みの場合も接続先を localhost に固定します。`127.0.0.1` のみで待ち受けます。
+
+```powershell
+cd frontend
+$env:VITE_API_BASE_URL = "http://localhost:8000"
+$env:VITE_WS_BASE_URL = "ws://localhost:8000"
+npm run dev -- --host 127.0.0.1
+```
+
+ブラウザで <http://localhost:5173/SharedWhiteboard/> を開きます。Vite の base 設定 `/SharedWhiteboard/` に対応した URL です。
+
+---
+
 ## 👤 作者
 
 - **kuru99**
