@@ -1315,7 +1315,7 @@ func TestDeleteBoardAtomicityAndValidation(t *testing.T) {
 					t.Fatalf("OwnerToken保存に失敗: %v", err)
 				}
 				if tc.admin {
-					t.Setenv("ADMIN_TOKEN", "test-admin-secret")
+					t.Setenv("ADMIN_TOKEN", "ws-test-admin-token")
 				}
 
 				hashUndoKey := fmt.Sprintf(boardUndoHistoryKey, boardID, "0")
