@@ -51,14 +51,33 @@ function WhiteboardApp() {
   const [currentRole, setCurrentRole] = useState<'editor' | 'viewer' | null>(null)
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus | null>(null)
   const sidebarRef = useRef<HTMLElement>(null)
+  const prevSidebarOpenRef = useRef(sidebarOpen)
 
   useEffect(() => {
     const sidebar = sidebarRef.current
     if (!sidebar) return
+
+    const wasOpen = prevSidebarOpenRef.current
+    prevSidebarOpenRef.current = sidebarOpen
+
     if (sidebarOpen) {
       sidebar.removeAttribute('inert')
-    } else {
-      sidebar.setAttribute('inert', '')
+      if (!wasOpen) {
+        const frameId = window.requestAnimationFrame(() => {
+          const firstFocusable = sidebar.querySelector<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          )
+          firstFocusable?.focus({ preventScroll: true })
+        })
+        return () => window.cancelAnimationFrame(frameId)
+      }
+      return
+    }
+
+    const hadFocusInSidebar = sidebar.contains(document.activeElement)
+    sidebar.setAttribute('inert', '')
+    if (wasOpen && hadFocusInSidebar) {
+      document.querySelector<HTMLButtonElement>('.sidebar-toggle')?.focus()
     }
   }, [sidebarOpen])
 
@@ -290,7 +309,15 @@ function WhiteboardApp() {
             onRoleUpdate={handleRoleUpdate}
           />
         </aside>
-        {sidebarOpen && <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
+        {sidebarOpen && (
+          <div
+            className="sidebar-backdrop"
+            onClick={() => {
+              setSidebarOpen(false)
+              document.querySelector<HTMLButtonElement>('.sidebar-toggle')?.focus()
+            }}
+          />
+        )}
         <main>
           {selectedBoardId && restoredBoardReady ? (
             <Whiteboard
