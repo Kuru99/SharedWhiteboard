@@ -1,13 +1,10 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  type TextElement,
   type BoardElement,
   type Tool,
   type WhiteboardProps,
-  colors,
   connectionStatusLabels,
 } from '../types/whiteboard';
-import { renderWhiteboardCanvas } from '../utils/canvasRenderer';
 import {
   applyIncomingDrawStep,
   applyIncomingText,
@@ -16,10 +13,13 @@ import {
 import { useWhiteboardConnection } from '../hooks/useWhiteboardConnection';
 import { useWhiteboardToolbar } from '../hooks/useWhiteboardToolbar';
 import {
-  type CanvasTextInputPosition,
   type ResetInteractionOptions,
   useWhiteboardInteraction,
 } from '../hooks/useWhiteboardInteraction';
+import { useWhiteboardRendering } from '../hooks/useWhiteboardRendering';
+import { useWhiteboardTextInput } from '../hooks/useWhiteboardTextInput';
+import { useWhiteboardKeyboardShortcuts } from '../hooks/useWhiteboardKeyboardShortcuts';
+import { useWhiteboardPersistence } from '../hooks/useWhiteboardPersistence';
 import WhiteboardToolbar from './WhiteboardToolbar';
 import WhiteboardCanvas from './WhiteboardCanvas';
 import WhiteboardTextInput from './WhiteboardTextInput';
@@ -35,13 +35,13 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   const [width, setWidth] = useState(3);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
 
-  // RAF描画用Ref（Reactのレンダーサイクルを介さずキャンバスを直接更新）
+  // RAF描画・インタラクション間で共有するRef
   const elementsRef = useRef<BoardElement[]>([]);
   const panOffsetRef = useRef({ x: 0, y: 0 });
-  const rafRef = useRef<number | null>(null);
 
-  // 接続フックのコールバックから最新のインタラクションリセット処理を呼ぶためのRef
+  // 接続フックのコールバックから最新のリセット処理を呼ぶためのRef
   const resetInteractionRef = useRef<(options?: ResetInteractionOptions) => void>(() => {});
+  const resetTextInputRef = useRef<() => void>(() => {});
 
   const {
     role,
@@ -66,8 +66,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     },
     onDisconnect: () => {
       resetInteractionRef.current({ clearLineId: true });
-      setTextInput(null);
-      setTextValue('');
+      resetTextInputRef.current();
     },
     onDrawStep: (data) => {
       setElements((prev) => applyIncomingDrawStep(prev, data));
@@ -83,10 +82,25 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     },
   });
 
-  // テキスト入力オーバーレイ用の状態
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [textInput, setTextInput] = useState<CanvasTextInputPosition | null>(null);
-  const [textValue, setTextValue] = useState('');
+  // テキスト入力オーバーレイ
+  const {
+    inputRef,
+    textInput,
+    textValue,
+    setTextValue,
+    openTextInput,
+    cancelTextInput,
+    resetTextInput,
+    submitText,
+  } = useWhiteboardTextInput({
+    color,
+    width,
+    canEdit,
+    sendMessage,
+    undoOwnerRef,
+    setElements,
+  });
+  resetTextInputRef.current = resetTextInput;
 
   // Canvas操作（描画・パン・Pointer Events・座標変換・Canvasクリック）
   const {
@@ -114,25 +128,11 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     panOffsetRef,
     setPanOffset,
     isTextInputOpen: textInput !== null,
-    onCanvasTextClick: (position) => {
-      setTextInput(position);
-      setTextValue('');
-    },
+    onCanvasTextClick: openTextInput,
   });
   resetInteractionRef.current = resetInteraction;
 
-  // テキスト入力表示時、確実にフォーカスを当てる
-  useEffect(() => {
-    if (textInput && inputRef.current) {
-      // 少し遅延を入れてレンダリング完了後にフォーカスさせる
-      const timer = setTimeout(() => {
-        inputRef.current?.focus();
-      }, 50);
-      return () => clearTimeout(timer);
-    }
-  }, [textInput]);
-
-  // パレット（ツールバー）制御: 表示 / 位置 / サイズ / 移動モード / ドラッグ / 永続化
+  // パレット（ツールバー）制御
   const {
     toolbarRef,
     settingsPanelRef,
@@ -152,7 +152,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     handleToolbarPointerDown,
   } = useWhiteboardToolbar(tool);
 
-  // 1. Canvasリサイズ監視とグローバルキーボードショートカット
+  // Canvasリサイズ監視
   useEffect(() => {
     const resizeCanvas = () => {
       const canvas = canvasRef.current;
@@ -183,120 +183,12 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     };
   }, [boardId]);
 
-  useEffect(() => {
-    // グローバルキーボードショートカット
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // 入力フィールドフォーカス中はショートカットを無視
-      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') {
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        handleUndo();
-      } else if (e.key === 'Escape') {
-        setTool('pencil');
-      } else if (e.key.toLowerCase() === 'p') {
-        setTool('pencil');
-      } else if (e.key.toLowerCase() === 'e') {
-        setTool('eraser');
-      } else if (e.key.toLowerCase() === 't') {
-        setTool('text');
-      } else if (e.key === '[') {
-        setWidth((w) => Math.max(2, w - 1));
-      } else if (e.key === ']') {
-        setWidth((w) => Math.min(15, w + 1));
-      } else if (['1', '2', '3', '4', '5', '6'].includes(e.key)) {
-        const index = parseInt(e.key) - 1;
-        if (index < colors.length) {
-          setColor(colors[index]);
-        }
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [boardId, canEdit, sendMessage]);
-
-  // 2a. Refをstateと同期（RAFループから参照するため）
-  useEffect(() => { elementsRef.current = elements; }, [elements]);
-  useEffect(() => { panOffsetRef.current = panOffset; }, [panOffset]);
-
-  // 2b. RAFレンダーループ（Reactのレンダーサイクルと独立して60fps描画）
-  useEffect(() => {
-    const render = () => {
-      const canvas = canvasRef.current;
-      if (canvas) {
-        renderWhiteboardCanvas(
-          canvas,
-          elementsRef.current,
-          currentStrokeRef.current,
-          panOffsetRef.current
-        );
-      }
-      rafRef.current = requestAnimationFrame(render);
-    };
-
-    rafRef.current = requestAnimationFrame(render);
-    return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    };
-  }, []); // マウント時に一度だけ起動
-
-  // 6. テキスト送信処理
-  const submitText = () => {
-    if (!textInput) return;
-    if (!canEdit()) {
-      setTextInput(null);
-      setTextValue('');
-      return;
-    }
-
-    if (textValue.trim() !== '') {
-      const textId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-      const undoId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-      const fontSize = width * 5; // 太さスライダーを文字サイズに流用
-
-      const newText: TextElement = {
-        id: textId,
-        type: 'text',
-        undoOwner: undoOwnerRef.current,
-        undoId,
-        x: textInput.worldX,
-        y: textInput.worldY,
-        text: textValue,
-        color: color,
-        fontSize: fontSize,
-      };
-
-      if (
-        sendMessage({
-          type: 'text',
-          id: textId,
-          undoId,
-          x: textInput.worldX,
-          y: textInput.worldY,
-          text: textValue,
-          color: color,
-          fontSize: fontSize,
-        })
-      ) {
-        setElements((prev) => [...prev, newText]);
-      }
-    }
-
-    setTextInput(null);
-    setTextValue('');
-  };
-
-  // 7. アクションツールバー処理
-  const handleUndo = () => {
+  // アクションツールバー処理
+  const handleUndo = useCallback(() => {
     if (canEdit()) {
       sendMessage({ type: 'undo' });
     }
-  };
+  }, [canEdit, sendMessage]);
 
   const handleClear = () => {
     if (!canEdit()) return;
@@ -307,24 +199,32 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     }
   };
 
-  const saveBoardToLocalStorage = (boardElements: BoardElement[]) => {
-    try {
-      const boardData = {
-        boardId,
-        timestamp: new Date().toISOString(),
-        elements: boardElements,
-      };
-      localStorage.setItem(`board-${boardId}`, JSON.stringify(boardData));
-    } catch (error) {
-      console.error('Auto-save error:', error);
-    }
-  };
+  // グローバルキーボードショートカット
+  useWhiteboardKeyboardShortcuts({
+    boardId,
+    onUndo: handleUndo,
+    onSelectTool: setTool,
+    setColor,
+    setWidth,
+  });
 
-  useEffect(() => {
-    if (connectionStatus === 'connected' && canEdit()) {
-      saveBoardToLocalStorage(elements);
-    }
-  }, [boardId, connectionStatus, elements]);
+  // Ref同期とRAF描画ループ
+  useWhiteboardRendering({
+    canvasRef,
+    elements,
+    elementsRef,
+    panOffset,
+    panOffsetRef,
+    currentStrokeRef,
+  });
+
+  // localStorage自動保存
+  useWhiteboardPersistence({
+    boardId,
+    connectionStatus,
+    elements,
+    canEdit,
+  });
 
   return (
     <div className="whiteboard-wrapper">
@@ -391,10 +291,9 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
           fontSize={width * 5}
           onChange={setTextValue}
           onSubmit={submitText}
-          onCancel={() => setTextInput(null)}
+          onCancel={cancelTextInput}
         />
       )}
-
     </div>
   );
 };
