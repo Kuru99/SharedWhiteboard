@@ -1,0 +1,143 @@
+name: E2E Tests
+
+on:
+  push:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    name: E2E Tests
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6381:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            e2e/package-lock.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache-dependency-path: backend/go.sum
+
+      - name: Download backend dependencies
+        working-directory: backend
+        run: go mod download
+
+      - name: Build and start backend
+        working-directory: backend
+        run: |
+          go build -o "$RUNNER_TEMP/sharedwhiteboard-backend" .
+          nohup env \
+            PORT=8000 \
+            REDIS_HOST=127.0.0.1 \
+            REDIS_PORT=6381 \
+            ALLOWED_ORIGINS=http://127.0.0.1:5173 \
+            "$RUNNER_TEMP/sharedwhiteboard-backend" \
+            > "$RUNNER_TEMP/sharedwhiteboard-backend.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/sharedwhiteboard-backend.pid"
+
+      - name: Wait for backend health
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:8000/api/boards > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/sharedwhiteboard-backend.log"
+          echo "Backend did not become healthy" >&2
+          exit 1
+
+      - name: Install Playwright dependencies
+        working-directory: e2e
+        run: npm ci
+
+      - name: Type-check E2E tests
+        working-directory: e2e
+        run: npm run typecheck
+
+      - name: Install Chromium
+        working-directory: e2e
+        run: npx playwright install --with-deps chromium
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Start Vite
+        working-directory: frontend
+        run: |
+          nohup env \
+            VITE_API_BASE_URL=http://127.0.0.1:8000 \
+            VITE_WS_BASE_URL=ws://127.0.0.1:8000 \
+            npm run dev -- --base / --host 127.0.0.1 --port 5173 --strictPort \
+            > "$RUNNER_TEMP/sharedwhiteboard-frontend.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/sharedwhiteboard-frontend.pid"
+
+      - name: Wait for frontend health
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:5173/ > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/sharedwhiteboard-frontend.log"
+          echo "Frontend did not become healthy" >&2
+          exit 1
+
+      - name: Run Playwright E2E tests
+        working-directory: e2e
+        run: npm test
+
+      - name: Stop backend and frontend
+        if: always()
+        run: |
+          for service in backend frontend; do
+            pid_file="$RUNNER_TEMP/sharedwhiteboard-${service}.pid"
+            if [ -f "$pid_file" ]; then
+              kill "$(cat "$pid_file")" 2>/dev/null || true
+            fi
+          done
+
+      - name: Upload E2E diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-diagnostics
+          path: |
+            ${{ runner.temp }}/sharedwhiteboard-backend.log
+            ${{ runner.temp }}/sharedwhiteboard-frontend.log
+            e2e/test-results/
+            e2e/playwright-report/
+          if-no-files-found: warn
+          retention-days: 14

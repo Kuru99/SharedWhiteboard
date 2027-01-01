@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -122,21 +123,56 @@ func handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 作成者専用トークンを生成する
-	ownerToken := generateToken(32)
+	ownerToken, err := generateToken(32)
+	if err != nil {
+		log.Printf("Failed to generate owner token: %v", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
 	boardId := uuid.New().String()
+	now := time.Now()
 	board := Board{
 		ID:         boardId,
 		Title:      req.Title,
 		Visibility: req.Visibility,
 		OwnerID:    req.OwnerID,
-		CreatedAt:  time.Now(),
-		UpdatedAt:  time.Now(),
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 
-	// プライベートボードはパスワードを自動生成
+	// プライベートボードはパスワードとオーナー用Sessionを事前に生成する
+	accessToken := ""
+	var sessData []byte
 	if req.Visibility == VisibilityPrivate {
-		board.EditPassword = generatePassword()
-		board.ViewPassword = generatePassword()
+		board.EditPassword, err = generatePassword()
+		if err != nil {
+			log.Printf("Failed to generate edit password: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		board.ViewPassword, err = generatePassword()
+		if err != nil {
+			log.Printf("Failed to generate view password: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		accessToken, err = generateToken(24)
+		if err != nil {
+			log.Printf("Failed to generate owner access token: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		sessData, err = json.Marshal(Session{
+			BoardID:   boardId,
+			Role:      RoleEditor,
+			GuestID:   req.OwnerID,
+			CreatedAt: now,
+		})
+		if err != nil {
+			log.Printf("Failed to marshal owner session: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
 	}
 
 	boardData, err := json.Marshal(board)
@@ -146,38 +182,10 @@ func handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metaKey := fmt.Sprintf(boardMetaKey, boardId)
-	if err := rdb.Set(ctx, metaKey, string(boardData), 0).Err(); err != nil {
-		log.Printf("Failed to save board metadata: %v", err)
+	if err := createBoardAtomically(boardId, boardData, ownerToken, req.Visibility, accessToken, sessData); err != nil {
+		log.Printf("Failed to create board atomically: %v", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
-	}
-
-	// 作成者トークンのハッシュを保存する
-	if err := saveOwnerToken(boardId, ownerToken); err != nil {
-		log.Printf("Failed to save owner token: %v", err)
-		rdb.Del(ctx, metaKey)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	// 全ボードインデックスに追加
-	rdb.SAdd(ctx, allBoardsKey, boardId)
-
-	// パブリックボードはpublicインデックスにも追加（後方互換）
-	if req.Visibility == VisibilityPublic {
-		rdb.SAdd(ctx, boardsIndexKey, boardId)
-	}
-
-	// オーナー用セッションを発行（プライベートの場合も作成者はeditor）
-	accessToken := ""
-	if req.Visibility == VisibilityPrivate {
-		token, err := createSession(boardId, RoleEditor, req.OwnerID)
-		if err != nil {
-			log.Printf("Failed to create owner session: %v", err)
-		} else {
-			accessToken = token
-		}
 	}
 
 	w.WriteHeader(http.StatusCreated)
@@ -222,6 +230,10 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 		}
 		token, err := createSession(req.BoardID, RoleEditor, req.GuestID)
 		if err != nil {
+			if errors.Is(err, errBoardNotFound) {
+				http.Error(w, "Board not found", http.StatusNotFound)
+				return
+			}
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
@@ -256,6 +268,10 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 
 	token, err := createSession(req.BoardID, role, req.GuestID)
 	if err != nil {
+		if errors.Is(err, errBoardNotFound) {
+			http.Error(w, "Board not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
@@ -303,26 +319,12 @@ func handleCreateInvite(w http.ResponseWriter, r *http.Request) {
 		req.Role = RoleViewer
 	}
 
-	token := generateToken(20)
-	invite := InviteToken{
-		BoardID:   req.BoardID,
-		Role:      req.Role,
-		CreatedAt: time.Now(),
-	}
-	inviteData, err := json.Marshal(invite)
+	token, err := createInvite(req.BoardID, req.Role)
 	if err != nil {
-		log.Printf("Failed to marshal invite: %v", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-	key := fmt.Sprintf(inviteTokenKey, token)
-	invitesKey := fmt.Sprintf(boardInvitesKey, req.BoardID)
-	// 招待リンクは永続（削除するまで有効）
-	if _, err := rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-		pipe.Set(ctx, key, string(inviteData), 0)
-		pipe.SAdd(ctx, invitesKey, token)
-		return nil
-	}); err != nil {
+		if errors.Is(err, errBoardNotFound) {
+			http.Error(w, "Board not found", http.StatusNotFound)
+			return
+		}
 		log.Printf("Failed to save invite: %v", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
@@ -382,6 +384,10 @@ func handleUseInvite(w http.ResponseWriter, r *http.Request) {
 	// セッション発行
 	token, err := createSession(invite.BoardID, invite.Role, req.GuestID)
 	if err != nil {
+		if errors.Is(err, errBoardNotFound) {
+			http.Error(w, "Board not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
@@ -424,43 +430,16 @@ func handleDeleteBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	board, err := getBoard(req.BoardId)
-	if err != nil {
-		log.Printf("Failed to get board: %v", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-	if board == nil {
-		http.Error(w, "Board not found", http.StatusNotFound)
-		return
-	}
-
-	if !verifyOwnerToken(req.BoardId, req.OwnerToken) {
-		http.Error(w, "Forbidden: only the creator can delete this board", http.StatusForbidden)
-		return
-	}
-
-	if err := deleteBoardData(req.BoardId); err != nil {
-		log.Printf("Failed to delete board data: %v", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	if err := rdb.SRem(ctx, boardsIndexKey, req.BoardId).Err(); err != nil {
-		log.Printf("Failed to remove board from index: %v", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	if err := rdb.SRem(ctx, allBoardsKey, req.BoardId).Err(); err != nil {
-		log.Printf("Failed to remove board from all boards index: %v", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	if err := publishBoardDeleted(req.BoardId); err != nil {
-		log.Printf("Failed to publish board deletion: %v", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	if err := deleteBoardAtomically(req.BoardId, req.OwnerToken, true); err != nil {
+		switch {
+		case errors.Is(err, errBoardNotFound):
+			http.Error(w, "Board not found", http.StatusNotFound)
+		case errors.Is(err, errForbidden):
+			http.Error(w, "Forbidden: only the creator can delete this board", http.StatusForbidden)
+		default:
+			log.Printf("Failed to delete board atomically: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		}
 		return
 	}
 

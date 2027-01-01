@@ -1,0 +1,70 @@
+.join-modal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.join-modal-board-name {
+  margin: 0 0 var(--space-2);
+  color: var(--color-primary);
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.join-modal-desc {
+  margin: 0 0 var(--space-4);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+}
+
+.join-form {
+  margin-bottom: var(--space-4);
+}
+
+.join-password-input {
+  font-family: monospace;
+  letter-spacing: 0.08em;
+}
+
+.password-hint {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-background);
+  color: var(--color-text-secondary);
+  font-size: 0.82rem;
+}
+
+.password-hint span {
+  display: block;
+  margin-bottom: var(--space-1);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.password-hint ul {
+  margin: 0;
+  padding-left: 1.2rem;
+  line-height: 1.7;
+}
+
+.join-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+@media (max-width: 600px) {
+  .join-modal-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .join-modal-actions .ui-button {
+    width: 100%;
+  }
+}

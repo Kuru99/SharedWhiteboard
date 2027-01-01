@@ -158,6 +158,10 @@ func assertWebSocketRole(t *testing.T, conn *websocket.Conn, want Role) {
 	if message["type"] != "role" || message["role"] != string(want) {
 		t.Fatalf("WebSocket初回roleメッセージ = %v, want role %q", message, want)
 	}
+	syncMessage := readWebSocketJSON(t, conn)
+	if syncMessage["type"] != "sync_complete" {
+		t.Fatalf("初期同期完了メッセージ = %v, want type sync_complete", syncMessage)
+	}
 }
 
 func writeWebSocketJSON(t *testing.T, conn *websocket.Conn, message string) {
@@ -491,6 +495,137 @@ func TestWebSocketBroadcastAndReconnectRestoresHistory(t *testing.T) {
 			t.Fatalf("再接続SessionからのUndo結果 = %v", undo)
 		}
 	}
+}
+
+// TestWebSocketInitialSyncDoesNotDropConcurrentOperation は履歴取得直後に
+// 別ユーザーの操作が入る競合を固定タイミングで作り、履歴・Pub/Sub間の
+// 取りこぼしと二重配信が発生しないことを確認する。
+func TestWebSocketInitialSyncDoesNotDropConcurrentOperation(t *testing.T) {
+	const boardID = "ws-initial-sync-race"
+	server := setupWebSocketIntegration(t)
+	seedWebSocketBoard(t, Board{ID: boardID, Title: "初期同期競合", Visibility: VisibilityPublic})
+	historyPayload := fmt.Sprintf(`{"type":"draw_step","id":"before-sync","boardId":%q}`, boardID)
+	if err := rdb.RPush(ctx, fmt.Sprintf(boardStateKey, boardID), historyPayload).Err(); err != nil {
+		t.Fatalf("初期履歴の保存に失敗: %v", err)
+	}
+
+	snapshotReady := make(chan struct{})
+	releaseSync := make(chan struct{})
+	var releaseOnce sync.Once
+	initialSyncSnapshotHook = func() {
+		close(snapshotReady)
+		<-releaseSync
+	}
+	defer func() {
+		initialSyncSnapshotHook = nil
+		releaseOnce.Do(func() { close(releaseSync) })
+	}()
+
+	type dialResult struct {
+		conn     *websocket.Conn
+		response *http.Response
+		err      error
+	}
+	token, err := createSession(boardID, RoleEditor, "sync-race-guest")
+	if err != nil {
+		t.Fatalf("競合テスト用Sessionの作成に失敗: %v", err)
+	}
+	resultCh := make(chan dialResult, 1)
+	go func() {
+		target, parseErr := url.Parse(server.URL)
+		if parseErr != nil {
+			resultCh <- dialResult{err: parseErr}
+			return
+		}
+		target.Scheme = "ws"
+		target.Path = "/ws"
+		query := target.Query()
+		query.Set("boardId", boardID)
+		query.Set("accessToken", token)
+		target.RawQuery = query.Encode()
+		headers := http.Header{}
+		headers.Set("Origin", wsTestOrigin)
+		conn, response, err := websocket.DefaultDialer.Dial(target.String(), headers)
+		resultCh <- dialResult{conn: conn, response: response, err: err}
+	}()
+
+	select {
+	case <-snapshotReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("初期履歴取得の競合タイミングに到達しなかった")
+	}
+	duringSync := fmt.Sprintf(`{"type":"draw_step","id":"during-sync","boardId":%q,"x0":1,"y0":2,"x1":3,"y1":4}`, boardID)
+	if updated, _ := updateBoardState(boardID, "other-guest", []byte(duringSync)); !updated {
+		t.Fatal("同期中の描画操作をRedisへ保存できなかった")
+	}
+	// 履歴を作成した元のPub/Sub配信が遅れて届くケースを再現する。
+	if err := rdb.Publish(ctx, channelName, historyPayload).Err(); err != nil {
+		t.Fatalf("履歴操作の遅延Pub/Sub配信に失敗: %v", err)
+	}
+
+	releaseOnce.Do(func() { close(releaseSync) })
+	result := <-resultCh
+	if result.err != nil {
+		if result.response != nil && result.response.Body != nil {
+			_ = result.response.Body.Close()
+		}
+		t.Fatalf("競合テスト用WebSocket接続に失敗: %v", result.err)
+	}
+	defer result.conn.Close()
+
+	seenBefore := 0
+	seenDuring := 0
+	beforeIndex := -1
+	duringIndex := -1
+	roleIndex := -1
+	syncCompleteIndex := -1
+	messageIndex := 0
+	for syncCompleteIndex < 0 {
+		message := readWebSocketJSON(t, result.conn)
+		switch message["type"] {
+		case "draw_step":
+			messageIndex++
+			switch message["id"] {
+			case "before-sync":
+				seenBefore++
+				beforeIndex = messageIndex
+			case "during-sync":
+				seenDuring++
+				duringIndex = messageIndex
+			}
+		case "role":
+			roleIndex = messageIndex
+			messageIndex++
+		case "sync_complete":
+			syncCompleteIndex = messageIndex
+		}
+	}
+
+	if seenBefore != 1 {
+		t.Fatalf("初期履歴の受信回数 = %d, want 1", seenBefore)
+	}
+	if seenDuring != 1 {
+		t.Fatalf("同期中操作の受信回数 = %d, want 1", seenDuring)
+	}
+	if beforeIndex < 0 || duringIndex < 0 || roleIndex < duringIndex || syncCompleteIndex <= roleIndex {
+		t.Fatalf("初期同期メッセージの順序が不正: before=%d during=%d role=%d sync_complete=%d", beforeIndex, duringIndex, roleIndex, syncCompleteIndex)
+	}
+	if states, err := rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result(); err != nil {
+		t.Fatalf("同期後の履歴取得に失敗: %v", err)
+	} else if count := countMessagesWithID(states, "during-sync"); count != 1 {
+		t.Fatalf("同期中操作のRedis保存回数 = %d, want 1", count)
+	}
+}
+
+func countMessagesWithID(messages []string, id string) int {
+	count := 0
+	for _, message := range messages {
+		var data map[string]interface{}
+		if json.Unmarshal([]byte(message), &data) == nil && data["id"] == id {
+			count++
+		}
+	}
+	return count
 }
 
 // TestWebSocketUndoIsGuestScopedAndUsesServerOperationID はSessionのGuestID、操作ID衝突、複数接続間の履歴共有を確認する。
@@ -1369,4 +1504,627 @@ func TestWebSocketClientsCloseAfterBoardDeletion(t *testing.T) {
 			waitForBoardClientCount(t, boardID, 0)
 		})
 	}
+}
+
+// TestWebSocketMessageValidationAndSpoofingRejected はサーバー専用メッセージの偽装・未知のtype・不正JSONの拒否と、許可済みtext/clearの正常動作を確認する。
+func TestWebSocketMessageValidationAndSpoofingRejected(t *testing.T) {
+	assertNoMessage := func(t *testing.T, conn *websocket.Conn, context string) {
+		t.Helper()
+		if err := conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+			t.Fatalf("%sの非配信確認用期限設定に失敗: %v", context, err)
+		}
+		_, message, err := conn.ReadMessage()
+		if err == nil {
+			t.Fatalf("%sで受信側にメッセージが配信された: %s", context, message)
+		}
+		if netErr, ok := err.(interface{ Timeout() bool }); !ok || !netErr.Timeout() {
+			t.Fatalf("%sの受信確認が期限切れ以外で失敗: %v", context, err)
+		}
+	}
+
+	readBoardStateSlice := func(t *testing.T, boardID string) []string {
+		t.Helper()
+		got, err := rdb.LRange(ctx, fmt.Sprintf(boardStateKey, boardID), 0, -1).Result()
+		if err != nil {
+			t.Fatalf("ボード %q の状態取得に失敗: %v", boardID, err)
+		}
+		return got
+	}
+
+	t.Run("サーバー専用メッセージの偽装を拒否する", func(t *testing.T) {
+		const boardID = "ws-reject-server-only"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Visibility: VisibilityPrivate})
+		if err := rdb.RPush(ctx, fmt.Sprintf(boardStateKey, boardID), `{"type":"draw_step","id":"existing"}`).Err(); err != nil {
+			t.Fatalf("既存履歴の保存に失敗: %v", err)
+		}
+		before := readBoardStateSlice(t, boardID)
+
+		editorToken, err := createSession(boardID, RoleEditor, "spoof-editor")
+		if err != nil {
+			t.Fatalf("Editorセッションの作成に失敗: %v", err)
+		}
+		viewerToken, err := createSession(boardID, RoleViewer, "spoof-viewer")
+		if err != nil {
+			t.Fatalf("Viewerセッションの作成に失敗: %v", err)
+		}
+
+		editor, response, err := dialWebSocketTest(t, server, boardID, editorToken)
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("Editor接続に失敗: %v", err)
+		}
+		defer editor.Close()
+		if history := readWebSocketJSON(t, editor); history["id"] != "existing" {
+			t.Fatalf("Editorへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, editor, RoleEditor)
+
+		viewer, response, err := dialWebSocketTest(t, server, boardID, viewerToken)
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("Viewer接続に失敗: %v", err)
+		}
+		defer viewer.Close()
+		if history := readWebSocketJSON(t, viewer); history["id"] != "existing" {
+			t.Fatalf("Viewerへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, viewer, RoleViewer)
+		waitForBoardClientCount(t, boardID, 2)
+
+		for _, message := range []string{
+			fmt.Sprintf(`{"type":"role","role":"editor","guestId":"forged-guest","boardId":%q}`, boardID),
+			fmt.Sprintf(`{"type":"sync_complete","boardId":%q}`, boardID),
+			fmt.Sprintf(`{"type":"__initial_sync_barrier","boardId":%q,"token":"forged-token"}`, boardID),
+		} {
+			writeWebSocketJSON(t, editor, message)
+		}
+
+		assertNoMessage(t, viewer, "サーバー専用メッセージ偽装後のViewer受信")
+
+		// role偽装後もViewerの権限がeditorに変更されていないことを確認する。
+		writeWebSocketJSON(t, viewer, `{"type":"draw_step","id":"viewer-after-spoof"}`)
+		assertNoMessage(t, editor, "role偽装後のViewer描画操作")
+
+		after := readBoardStateSlice(t, boardID)
+		if !reflect.DeepEqual(after, before) {
+			t.Fatalf("サーバー専用メッセージ偽装でRedis状態が変化した: before=%q after=%q", before, after)
+		}
+	})
+
+	t.Run("未知のtypeを拒否する", func(t *testing.T) {
+		const boardID = "ws-reject-unknown-type"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "未知メッセージ拒否", Visibility: VisibilityPublic})
+		if err := rdb.RPush(ctx, fmt.Sprintf(boardStateKey, boardID), `{"type":"draw_step","id":"existing"}`).Err(); err != nil {
+			t.Fatalf("既存履歴の保存に失敗: %v", err)
+		}
+		before := readBoardStateSlice(t, boardID)
+
+		sender, response, err := dialWebSocketAsGuestTest(t, server, boardID, "unknown-sender")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("送信クライアント接続に失敗: %v", err)
+		}
+		defer sender.Close()
+		if history := readWebSocketJSON(t, sender); history["id"] != "existing" {
+			t.Fatalf("送信クライアントへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, sender, RoleEditor)
+
+		receiver, response, err := dialWebSocketAsGuestTest(t, server, boardID, "unknown-receiver")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("受信クライアント接続に失敗: %v", err)
+		}
+		defer receiver.Close()
+		if history := readWebSocketJSON(t, receiver); history["id"] != "existing" {
+			t.Fatalf("受信クライアントへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, receiver, RoleEditor)
+		waitForBoardClientCount(t, boardID, 2)
+
+		for _, message := range []string{
+			`{"type":"unknown","id":"unknown-1"}`,
+			`{"type":123,"id":"non-string-type"}`,
+			`{}`,
+		} {
+			writeWebSocketJSON(t, sender, message)
+		}
+
+		assertNoMessage(t, receiver, "未知のtype送信後の受信")
+
+		after := readBoardStateSlice(t, boardID)
+		if !reflect.DeepEqual(after, before) {
+			t.Fatalf("未知のtype送信でRedis状態が変化した: before=%q after=%q", before, after)
+		}
+	})
+
+	t.Run("不正JSONはエラー通知のみで後続処理に流さない", func(t *testing.T) {
+		const boardID = "ws-reject-invalid-json"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "不正JSON拒否", Visibility: VisibilityPublic})
+		if err := rdb.RPush(ctx, fmt.Sprintf(boardStateKey, boardID), `{"type":"draw_step","id":"existing"}`).Err(); err != nil {
+			t.Fatalf("既存履歴の保存に失敗: %v", err)
+		}
+		before := readBoardStateSlice(t, boardID)
+
+		sender, response, err := dialWebSocketAsGuestTest(t, server, boardID, "invalid-json-sender")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("送信クライアント接続に失敗: %v", err)
+		}
+		defer sender.Close()
+		if history := readWebSocketJSON(t, sender); history["id"] != "existing" {
+			t.Fatalf("送信クライアントへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, sender, RoleEditor)
+
+		receiver, response, err := dialWebSocketAsGuestTest(t, server, boardID, "invalid-json-receiver")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("受信クライアント接続に失敗: %v", err)
+		}
+		defer receiver.Close()
+		if history := readWebSocketJSON(t, receiver); history["id"] != "existing" {
+			t.Fatalf("受信クライアントへの初期履歴 = %v", history)
+		}
+		assertWebSocketRole(t, receiver, RoleEditor)
+		waitForBoardClientCount(t, boardID, 2)
+
+		for _, message := range []string{`{"type":`, `null`} {
+			writeWebSocketJSON(t, sender, message)
+			errMsg := readWebSocketJSON(t, sender)
+			if errMsg["type"] != "error" || errMsg["message"] != "invalid message format" {
+				t.Fatalf("不正JSONへのエラー応答 = %v", errMsg)
+			}
+		}
+
+		assertNoMessage(t, receiver, "不正JSON送信後の受信")
+
+		after := readBoardStateSlice(t, boardID)
+		if !reflect.DeepEqual(after, before) {
+			t.Fatalf("不正JSON送信でRedis状態が変化した: before=%q after=%q", before, after)
+		}
+	})
+
+	// draw_step と undo の正常系は TestWebSocketBroadcastAndReconnectRestoresHistory 等で確認済みのため、ここでは text と clear を確認する。
+	t.Run("Editorのtextとclearは従来通り保存・配信される", func(t *testing.T) {
+		const boardID = "ws-allowed-text-clear"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "正常系textとclear", Visibility: VisibilityPublic})
+
+		sender, response, err := dialWebSocketAsGuestTest(t, server, boardID, "normal-editor-a")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("送信クライアント接続に失敗: %v", err)
+		}
+		defer sender.Close()
+		assertWebSocketRole(t, sender, RoleEditor)
+
+		receiver, response, err := dialWebSocketAsGuestTest(t, server, boardID, "normal-editor-b")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("受信クライアント接続に失敗: %v", err)
+		}
+		defer receiver.Close()
+		assertWebSocketRole(t, receiver, RoleEditor)
+		waitForBoardClientCount(t, boardID, 2)
+
+		writeWebSocketJSON(t, sender, `{"type":"text","id":"allowed-text","text":"hello"}`)
+		for _, conn := range []*websocket.Conn{sender, receiver} {
+			message := readWebSocketJSON(t, conn)
+			if message["type"] != "text" || message["id"] != "allowed-text" || message["boardId"] != boardID {
+				t.Fatalf("text配信メッセージ = %v", message)
+			}
+		}
+		if states := readBoardStateSlice(t, boardID); len(states) != 1 {
+			t.Fatalf("text送信後のRedis状態件数 = %d, want 1: %q", len(states), states)
+		}
+
+		writeWebSocketJSON(t, sender, `{"type":"clear"}`)
+		for _, conn := range []*websocket.Conn{sender, receiver} {
+			message := readWebSocketJSON(t, conn)
+			if message["type"] != "clear" || message["boardId"] != boardID {
+				t.Fatalf("clear配信メッセージ = %v", message)
+			}
+		}
+		if states := readBoardStateSlice(t, boardID); len(states) != 0 {
+			t.Fatalf("clear送信後のRedis状態件数 = %d, want 0: %q", len(states), states)
+		}
+	})
+}
+
+// TestWebSocketPingPongAndReadDeadline はPing/PongによるReadDeadline延長、無応答接続の終了、Pingと通常書き込みの排他制御を確認する。
+func TestWebSocketPingPongAndReadDeadline(t *testing.T) {
+	restoreTimeouts := func(t *testing.T, readTimeout, writeTimeout, pingInterval time.Duration) {
+		t.Helper()
+		prevRead, prevWrite, prevPing := wsReadTimeout, wsWriteTimeout, wsPingInterval
+		wsReadTimeout = readTimeout
+		wsWriteTimeout = writeTimeout
+		wsPingInterval = pingInterval
+		t.Cleanup(func() {
+			wsReadTimeout = prevRead
+			wsWriteTimeout = prevWrite
+			wsPingInterval = prevPing
+		})
+	}
+
+	t.Run("Pong受信でReadDeadlineが延長され接続が維持される", func(t *testing.T) {
+		const boardID = "ws-pong-keepalive"
+		restoreTimeouts(t, 200*time.Millisecond, time.Second, 60*time.Millisecond)
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "Pong維持", Visibility: VisibilityPublic})
+
+		conn, response, err := dialWebSocketAsGuestTest(t, server, boardID, "pong-guest")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("WebSocket接続に失敗: %v", err)
+		}
+		defer conn.Close()
+		assertWebSocketRole(t, conn, RoleEditor)
+		waitForBoardClientCount(t, boardID, 1)
+
+		var pingCount atomic.Int32
+		conn.SetPingHandler(func(appData string) error {
+			pingCount.Add(1)
+			return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(time.Second))
+		})
+
+		// ReadMessageを回しながらReadTimeoutより長く待機する。
+		readErrCh := make(chan error, 1)
+		receivedCh := make(chan map[string]interface{}, 1)
+		go func() {
+			if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				readErrCh <- err
+				return
+			}
+			_, payload, err := conn.ReadMessage()
+			if err != nil {
+				readErrCh <- err
+				return
+			}
+			var msg map[string]interface{}
+			if err := json.Unmarshal(payload, &msg); err != nil {
+				readErrCh <- err
+				return
+			}
+			receivedCh <- msg
+		}()
+
+		time.Sleep(350 * time.Millisecond)
+		writeWebSocketJSON(t, conn, `{"type":"draw_step","id":"after-pong"}`)
+
+		select {
+		case err := <-readErrCh:
+			t.Fatalf("Pong維持中の接続が終了した: %v", err)
+		case msg := <-receivedCh:
+			if msg["type"] != "draw_step" || msg["id"] != "after-pong" {
+				t.Fatalf("Pong維持後の受信メッセージ = %v", msg)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Pong維持後のメッセージ受信がタイムアウトした")
+		}
+		if pingCount.Load() == 0 {
+			t.Fatal("サーバーからのPingフレームを受信できなかった")
+		}
+	})
+
+	t.Run("初期同期完了前にPingループが動作しない", func(t *testing.T) {
+		const boardID = "ws-no-ping-during-initial-sync"
+		restoreTimeouts(t, 200*time.Millisecond, time.Second, 20*time.Millisecond)
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "初期同期中Ping抑止", Visibility: VisibilityPublic})
+
+		snapshotReady := make(chan struct{})
+		releaseSync := make(chan struct{})
+		var releaseOnce sync.Once
+		initialSyncSnapshotHook = func() {
+			close(snapshotReady)
+			<-releaseSync
+		}
+		defer func() {
+			initialSyncSnapshotHook = nil
+			releaseOnce.Do(func() { close(releaseSync) })
+		}()
+
+		token, err := createSession(boardID, RoleEditor, "no-ping-sync-guest")
+		if err != nil {
+			t.Fatalf("Session作成に失敗: %v", err)
+		}
+		dialResultCh := make(chan struct {
+			conn     *websocket.Conn
+			response *http.Response
+			err      error
+		}, 1)
+		go func() {
+			conn, response, err := dialWebSocketTest(t, server, boardID, token)
+			dialResultCh <- struct {
+				conn     *websocket.Conn
+				response *http.Response
+				err      error
+			}{conn: conn, response: response, err: err}
+		}()
+
+		select {
+		case <-snapshotReady:
+		case <-time.After(5 * time.Second):
+			t.Fatal("初期同期スナップショット位置に到達しなかった")
+		}
+
+		// Ping間隔の複数回分を初期同期中に待機してから同期を再開する。
+		time.Sleep(100 * time.Millisecond)
+		releaseOnce.Do(func() { close(releaseSync) })
+
+		result := <-dialResultCh
+		if result.err != nil {
+			if result.response != nil && result.response.Body != nil {
+				_ = result.response.Body.Close()
+			}
+			t.Fatalf("初期同期後の接続に失敗: %v", result.err)
+		}
+		defer result.conn.Close()
+
+		var pingBeforeSyncComplete atomic.Int32
+		result.conn.SetPingHandler(func(appData string) error {
+			pingBeforeSyncComplete.Add(1)
+			return result.conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(time.Second))
+		})
+		assertWebSocketRole(t, result.conn, RoleEditor)
+		if pingBeforeSyncComplete.Load() != 0 {
+			t.Fatalf("初期同期完了前にPingを受信した: count=%d", pingBeforeSyncComplete.Load())
+		}
+	})
+
+	t.Run("Pongが返らない接続は終了する", func(t *testing.T) {
+		const boardID = "ws-pong-timeout"
+		restoreTimeouts(t, 180*time.Millisecond, time.Second, 60*time.Millisecond)
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "Pongタイムアウト", Visibility: VisibilityPublic})
+
+		conn, response, err := dialWebSocketAsGuestTest(t, server, boardID, "no-pong-guest")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("WebSocket接続に失敗: %v", err)
+		}
+		defer conn.Close()
+		assertWebSocketRole(t, conn, RoleEditor)
+		waitForBoardClientCount(t, boardID, 1)
+
+		// Pongを返さないPingHandlerを設定し、ReadMessageで制御フレームのみ消費させる。
+		conn.SetPingHandler(func(string) error { return nil })
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+
+		waitForBoardClientCount(t, boardID, 0)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Pong未応答クライアント側Readループが終了しなかった")
+		}
+	})
+
+	t.Run("Ping送信と通常書き込みが競合せず完了する", func(t *testing.T) {
+		const (
+			boardID     = "ws-ping-write-race"
+			writerCount = 4
+			messageEach = 10
+		)
+		restoreTimeouts(t, time.Second, time.Second, 15*time.Millisecond)
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "Ping競合", Visibility: VisibilityPublic})
+
+		conn, response, err := dialWebSocketAsGuestTest(t, server, boardID, "ping-race-guest")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("WebSocket接続に失敗: %v", err)
+		}
+		defer conn.Close()
+		assertWebSocketRole(t, conn, RoleEditor)
+		waitForBoardClientCount(t, boardID, 1)
+
+		clientsMu.Lock()
+		var serverClient *wsClient
+		for c := range boardClients[boardID] {
+			serverClient = c
+		}
+		clientsMu.Unlock()
+		if serverClient == nil {
+			t.Fatal("サーバー側wsClientを取得できない")
+		}
+
+		var wg sync.WaitGroup
+		writeErrCh := make(chan error, writerCount)
+		for w := 0; w < writerCount; w++ {
+			wg.Add(1)
+			go func(writer int) {
+				defer wg.Done()
+				for i := 0; i < messageEach; i++ {
+					payload := fmt.Sprintf(`{"type":"draw_step","id":"ping-race-%d-%d"}`, writer, i)
+					if err := serverClient.writeMessage(websocket.TextMessage, []byte(payload)); err != nil {
+						writeErrCh <- err
+						return
+					}
+				}
+			}(w)
+		}
+		wg.Wait()
+		close(writeErrCh)
+		for err := range writeErrCh {
+			t.Fatalf("Ping稼働中の通常書き込みに失敗: %v", err)
+		}
+
+		seen := make(map[string]bool, writerCount*messageEach)
+		for i := 0; i < writerCount*messageEach; i++ {
+			msg := readWebSocketJSON(t, conn)
+			if msg["type"] != "draw_step" {
+				t.Fatalf("受信メッセージ種別が不正: %v", msg)
+			}
+			id, ok := msg["id"].(string)
+			if !ok {
+				t.Fatalf("受信メッセージにidがない: %v", msg)
+			}
+			seen[id] = true
+		}
+		if len(seen) != writerCount*messageEach {
+			t.Fatalf("受信件数 = %d, want %d", len(seen), writerCount*messageEach)
+		}
+	})
+}
+
+// TestWebSocketPendingQueueLimitDisconnectsClient は初期同期中のpendingMessages上限超過でクライアントが切断・登録解除され、通常同期完了後はキューが解放されることを確認する。
+func TestWebSocketPendingQueueLimitDisconnectsClient(t *testing.T) {
+	t.Run("上限超過時に切断・登録解除される", func(t *testing.T) {
+		const boardID = "ws-pending-overflow"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "保留上限", Visibility: VisibilityPublic})
+
+		beforeBarrierReady := make(chan struct{})
+		releaseSync := make(chan struct{})
+		var releaseOnce sync.Once
+		initialSyncBeforeBarrierHook = func() {
+			close(beforeBarrierReady)
+			<-releaseSync
+		}
+		defer func() {
+			initialSyncBeforeBarrierHook = nil
+			releaseOnce.Do(func() { close(releaseSync) })
+		}()
+
+		token, err := createSession(boardID, RoleEditor, "overflow-guest")
+		if err != nil {
+			t.Fatalf("Session作成に失敗: %v", err)
+		}
+		dialDone := make(chan error, 1)
+		dialWaited := false
+		go func() {
+			conn, response, err := dialWebSocketTest(t, server, boardID, token)
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			if conn != nil {
+				_ = conn.Close()
+			}
+			dialDone <- err
+		}()
+		defer func() {
+			releaseOnce.Do(func() { close(releaseSync) })
+			if dialWaited {
+				return
+			}
+			select {
+			case <-dialDone:
+			case <-time.After(5 * time.Second):
+				t.Errorf("テスト終了時に接続goroutineが終了しなかった")
+			}
+		}()
+
+		select {
+		case <-beforeBarrierReady:
+		case <-time.After(5 * time.Second):
+			t.Fatal("初期同期のbarrier送信前フックに到達しなかった")
+		}
+
+		// syncMu解放後かつsyncing==trueの状態で1024件目までは格納できることを確認する。
+		for i := 0; i < maxPendingMessages; i++ {
+			payload := fmt.Sprintf(`{"type":"draw_step","id":"overflow-%d","boardId":%q}`, i, boardID)
+			broadcastToLocalClients([]byte(payload))
+		}
+
+		clientsMu.Lock()
+		var serverClient *wsClient
+		for c := range boardClients[boardID] {
+			serverClient = c
+		}
+		clientsMu.Unlock()
+		if serverClient == nil {
+			t.Fatal("1024件格納後にクライアントが登録されていない")
+		}
+		serverClient.syncMu.Lock()
+		queuedCount := len(serverClient.pendingMessages)
+		serverClient.syncMu.Unlock()
+		if queuedCount != maxPendingMessages {
+			t.Fatalf("上限ちょうどの保留件数 = %d, want %d", queuedCount, maxPendingMessages)
+		}
+
+		// 1025件目で上限超過となり切断・登録解除されることを確認する。
+		overflowPayload := fmt.Sprintf(`{"type":"draw_step","id":"overflow-%d","boardId":%q}`, maxPendingMessages, boardID)
+		broadcastToLocalClients([]byte(overflowPayload))
+
+		waitForBoardClientCount(t, boardID, 0)
+		releaseOnce.Do(func() { close(releaseSync) })
+		select {
+		case <-dialDone:
+			dialWaited = true
+		case <-time.After(5 * time.Second):
+			dialWaited = true
+			t.Fatal("上限超過後の接続goroutineが終了しなかった")
+		}
+	})
+
+	t.Run("通常同期完了後に保留キューが解放される", func(t *testing.T) {
+		const boardID = "ws-pending-released"
+		server := setupWebSocketIntegration(t)
+		seedWebSocketBoard(t, Board{ID: boardID, Title: "キュー解放", Visibility: VisibilityPublic})
+
+		conn, response, err := dialWebSocketAsGuestTest(t, server, boardID, "release-guest")
+		if err != nil {
+			if response != nil && response.Body != nil {
+				_ = response.Body.Close()
+			}
+			t.Fatalf("WebSocket接続に失敗: %v", err)
+		}
+		defer conn.Close()
+		assertWebSocketRole(t, conn, RoleEditor)
+		waitForBoardClientCount(t, boardID, 1)
+
+		clientsMu.Lock()
+		var serverClient *wsClient
+		for c := range boardClients[boardID] {
+			serverClient = c
+		}
+		clientsMu.Unlock()
+		if serverClient == nil {
+			t.Fatal("サーバー側wsClientを取得できない")
+		}
+
+		serverClient.syncMu.Lock()
+		pendingLen := len(serverClient.pendingMessages)
+		pendingBytes := serverClient.pendingMessagesBytes
+		isSyncing := serverClient.syncing
+		serverClient.syncMu.Unlock()
+		if isSyncing || pendingLen != 0 || pendingBytes != 0 {
+			t.Fatalf("同期完了後の状態が不正: syncing=%t pendingLen=%d pendingBytes=%d", isSyncing, pendingLen, pendingBytes)
+		}
+	})
 }
