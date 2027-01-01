@@ -2,6 +2,7 @@ import React from 'react';
 
 interface WhiteboardCanvasProps {
   canvasRef: React.RefObject<HTMLCanvasElement>;
+  cursor: React.CSSProperties['cursor'];
   onPointerDown: React.PointerEventHandler<HTMLCanvasElement>;
   onPointerMove: React.PointerEventHandler<HTMLCanvasElement>;
   onPointerUp: React.PointerEventHandler<HTMLCanvasElement>;
@@ -13,6 +14,7 @@ interface WhiteboardCanvasProps {
 
 const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   canvasRef,
+  cursor,
   onPointerDown,
   onPointerMove,
   onPointerUp,
@@ -33,6 +35,7 @@ const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       onWheel={onWheel}
       onClick={onClick}
       className="whiteboard-canvas"
+      style={{ cursor }}
     />
   );
 };
