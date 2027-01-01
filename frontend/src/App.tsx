@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import Whiteboard from './components/Whiteboard'
 import BoardSelector from './components/BoardSelector'
 import JoinBoardModal from './components/JoinBoardModal'
@@ -50,6 +50,17 @@ function WhiteboardApp() {
   // 現在のボードのロール・接続状態
   const [currentRole, setCurrentRole] = useState<'editor' | 'viewer' | null>(null)
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus | null>(null)
+  const sidebarRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    const sidebar = sidebarRef.current
+    if (!sidebar) return
+    if (sidebarOpen) {
+      sidebar.removeAttribute('inert')
+    } else {
+      sidebar.setAttribute('inert', '')
+    }
+  }, [sidebarOpen])
 
   useEffect(() => {
     if (selectedBoardId) {
@@ -131,6 +142,7 @@ function WhiteboardApp() {
           const data = await res.json()
           setAccessToken(data.board.id, data.access_token)
           setCurrentRole(data.role)
+          setConnectionStatus(null)
           setSelectedBoardId(data.board.id)
           setSelectedBoardTitle(data.board.title || '')
           setSelectedBoardVisibility(data.board.visibility === 'private' ? 'private' : 'public')
@@ -265,7 +277,11 @@ function WhiteboardApp() {
         onReload={() => window.location.reload()}
       />
       <div className="main-content">
-        <aside className={`sidebar ${sidebarOpen ? 'open' : 'closed'}`}>
+        <aside
+          ref={sidebarRef}
+          className={`sidebar ${sidebarOpen ? 'open' : 'closed'}`}
+          aria-hidden={!sidebarOpen}
+        >
           <BoardSelector
             selectedBoardId={selectedBoardId}
             guestId={guestId}

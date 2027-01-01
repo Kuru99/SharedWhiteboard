@@ -32,6 +32,7 @@ const BoardList: React.FC<BoardListProps> = ({
 }) => {
   const [openMenuBoardId, setOpenMenuBoardId] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   useEffect(() => {
     if (!openMenuBoardId) return;
@@ -44,7 +45,9 @@ const BoardList: React.FC<BoardListProps> = ({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        const trigger = triggerRefs.current[openMenuBoardId];
         setOpenMenuBoardId(null);
+        trigger?.focus();
       }
     };
 
@@ -64,6 +67,7 @@ const BoardList: React.FC<BoardListProps> = ({
         boards.map((board) => {
           const isMenuOpen = openMenuBoardId === board.id;
           const isPrivate = board.visibility === 'private';
+          const popoverId = `board-menu-${board.id}`;
 
           return (
             <li
@@ -93,26 +97,35 @@ const BoardList: React.FC<BoardListProps> = ({
                   </span>
                 </span>
               </button>
-              <div className="board-menu-wrapper">
+              <div
+                className="board-menu-wrapper"
+                onBlur={(e) => {
+                  if (isMenuOpen && !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setOpenMenuBoardId(null);
+                  }
+                }}
+              >
                 <button
+                  ref={(el) => {
+                    triggerRefs.current[board.id] = el;
+                  }}
                   type="button"
                   className="board-menu-trigger"
                   onClick={(e) => {
                     e.stopPropagation();
                     setOpenMenuBoardId((current) => (current === board.id ? null : board.id));
                   }}
-                  aria-label={`「${board.title}」のメニュー`}
-                  aria-haspopup="menu"
+                  aria-label={`「${board.title}」の操作メニュー`}
                   aria-expanded={isMenuOpen}
-                  title="メニュー"
+                  aria-controls={isMenuOpen ? popoverId : undefined}
+                  title="操作メニュー"
                 >
                   <span aria-hidden="true">…</span>
                 </button>
                 {isMenuOpen && (
-                  <div className="board-menu-popover" role="menu">
+                  <div id={popoverId} className="board-menu-popover">
                     <button
                       type="button"
-                      role="menuitem"
                       className="board-menu-item board-menu-item--danger"
                       onClick={(e) => {
                         e.stopPropagation();
