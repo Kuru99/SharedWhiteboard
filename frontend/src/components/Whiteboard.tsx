@@ -1,16 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
-  type BoardElement,
   type Tool,
   type WhiteboardProps,
   connectionStatusLabels,
 } from '../types/whiteboard';
-import {
-  applyIncomingDrawStep,
-  applyIncomingText,
-  applyIncomingUndo,
-} from '../utils/whiteboardElements';
 import { useWhiteboardConnection } from '../hooks/useWhiteboardConnection';
+import { useWhiteboardElements } from '../hooks/useWhiteboardElements';
 import { useWhiteboardToolbar } from '../hooks/useWhiteboardToolbar';
 import {
   type ResetInteractionOptions,
@@ -29,19 +24,29 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   // ホワイトボードの状態
-  const [elements, setElements] = useState<BoardElement[]>([]);
   const [tool, setTool] = useState<Tool>('pencil');
   const [color, setColor] = useState('#000000');
   const [width, setWidth] = useState(3);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
 
   // RAF描画・インタラクション間で共有するRef
-  const elementsRef = useRef<BoardElement[]>([]);
   const panOffsetRef = useRef({ x: 0, y: 0 });
 
   // 接続フックのコールバックから最新のリセット処理を呼ぶためのRef
   const resetInteractionRef = useRef<(options?: ResetInteractionOptions) => void>(() => {});
   const resetTextInputRef = useRef<() => void>(() => {});
+
+  // 描画要素の状態管理と受信時の更新処理
+  const {
+    elements,
+    setElements,
+    elementsRef,
+    clearElements,
+    handleIncomingDrawStep,
+    handleIncomingText,
+    handleIncomingUndo,
+    handleIncomingClear,
+  } = useWhiteboardElements();
 
   const {
     role,
@@ -56,30 +61,18 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     elements,
     onRoleUpdate,
     onResetBoardState: () => {
-      setElements([]);
-      elementsRef.current = [];
+      clearElements();
       resetInteractionRef.current();
     },
-    onConnectionOpen: () => {
-      setElements([]);
-      elementsRef.current = [];
-    },
+    onConnectionOpen: clearElements,
     onDisconnect: () => {
       resetInteractionRef.current({ clearLineId: true });
       resetTextInputRef.current();
     },
-    onDrawStep: (data) => {
-      setElements((prev) => applyIncomingDrawStep(prev, data));
-    },
-    onText: (data) => {
-      setElements((prev) => applyIncomingText(prev, data));
-    },
-    onUndo: (id, undoOwner, undoId) => {
-      setElements((prev) => applyIncomingUndo(prev, id, undoOwner, undoId));
-    },
-    onClear: () => {
-      setElements([]);
-    },
+    onDrawStep: handleIncomingDrawStep,
+    onText: handleIncomingText,
+    onUndo: handleIncomingUndo,
+    onClear: handleIncomingClear,
   });
 
   // テキスト入力オーバーレイ
@@ -152,37 +145,6 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     handleToolbarPointerDown,
   } = useWhiteboardToolbar(tool);
 
-  // Canvasリサイズ監視
-  useEffect(() => {
-    const resizeCanvas = () => {
-      const canvas = canvasRef.current;
-      if (canvas) {
-        const parent = canvas.parentElement;
-        if (parent) {
-          const width = parent.clientWidth;
-          const height = parent.clientHeight;
-          if (canvas.width !== width || canvas.height !== height) {
-            canvas.width = width;
-            canvas.height = height;
-          }
-        }
-      }
-    };
-    const canvasParent = canvasRef.current?.parentElement ?? null;
-    const resizeObserver = canvasParent && typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(resizeCanvas)
-      : null;
-    if (canvasParent && resizeObserver) resizeObserver.observe(canvasParent);
-
-    window.addEventListener('resize', resizeCanvas);
-    resizeCanvas();
-
-    return () => {
-      resizeObserver?.disconnect();
-      window.removeEventListener('resize', resizeCanvas);
-    };
-  }, [boardId]);
-
   // アクションツールバー処理
   const handleUndo = useCallback(() => {
     if (canEdit()) {
@@ -207,10 +169,10 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
     setWidth,
   });
 
-  // Ref同期とRAF描画ループ
+  // Canvasリサイズ監視・Ref同期・RAF描画ループ
   useWhiteboardRendering({
+    boardId,
     canvasRef,
-    elements,
     elementsRef,
     panOffset,
     panOffsetRef,

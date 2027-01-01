@@ -4,8 +4,8 @@ import type { BoardElement, LineElement, Point } from '../types/whiteboard';
 import { renderWhiteboardCanvas } from '../utils/canvasRenderer';
 
 export interface UseWhiteboardRenderingOptions {
+  boardId: string;
   canvasRef: React.RefObject<HTMLCanvasElement>;
-  elements: BoardElement[];
   elementsRef: React.MutableRefObject<BoardElement[]>;
   panOffset: Point;
   panOffsetRef: React.MutableRefObject<Point>;
@@ -13,18 +13,45 @@ export interface UseWhiteboardRenderingOptions {
 }
 
 export const useWhiteboardRendering = ({
+  boardId,
   canvasRef,
-  elements,
   elementsRef,
   panOffset,
   panOffsetRef,
   currentStrokeRef,
 }: UseWhiteboardRenderingOptions) => {
-  // Refをstateと同期（RAFループから参照するため）
+  // Canvasリサイズ監視
   useEffect(() => {
-    elementsRef.current = elements;
-  }, [elements, elementsRef]);
+    const resizeCanvas = () => {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const parent = canvas.parentElement;
+        if (parent) {
+          const width = parent.clientWidth;
+          const height = parent.clientHeight;
+          if (canvas.width !== width || canvas.height !== height) {
+            canvas.width = width;
+            canvas.height = height;
+          }
+        }
+      }
+    };
+    const canvasParent = canvasRef.current?.parentElement ?? null;
+    const resizeObserver = canvasParent && typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(resizeCanvas)
+      : null;
+    if (canvasParent && resizeObserver) resizeObserver.observe(canvasParent);
 
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', resizeCanvas);
+    };
+  }, [boardId, canvasRef]);
+
+  // Refをstateと同期（RAFループから参照するため）
   useEffect(() => {
     panOffsetRef.current = panOffset;
   }, [panOffset, panOffsetRef]);
