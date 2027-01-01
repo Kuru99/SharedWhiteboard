@@ -201,7 +201,6 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ boardId, guestId, accessToken =
 
   // グローバルキーボードショートカット
   useWhiteboardKeyboardShortcuts({
-    boardId,
     onUndo: handleUndo,
     onSelectTool: setTool,
     setColor,

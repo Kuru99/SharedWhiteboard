@@ -31,5 +31,5 @@ export const useWhiteboardPersistence = ({
     if (connectionStatus === 'connected' && canEdit()) {
       saveBoardToLocalStorage(elements);
     }
-  }, [boardId, connectionStatus, elements]);
+  }, [boardId, connectionStatus, elements, canEdit]);
 };

@@ -3,7 +3,6 @@ import type React from 'react';
 import { type Tool, colors } from '../types/whiteboard';
 
 export interface UseWhiteboardKeyboardShortcutsOptions {
-  boardId: string;
   onUndo: () => void;
   onSelectTool: (tool: Tool) => void;
   setColor: React.Dispatch<React.SetStateAction<string>>;
@@ -11,7 +10,6 @@ export interface UseWhiteboardKeyboardShortcutsOptions {
 }
 
 export const useWhiteboardKeyboardShortcuts = ({
-  boardId,
   onUndo,
   onSelectTool,
   setColor,
@@ -52,5 +50,5 @@ export const useWhiteboardKeyboardShortcuts = ({
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [boardId, onUndo, onSelectTool, setColor, setWidth]);
+  }, [onUndo, onSelectTool, setColor, setWidth]);
 };
