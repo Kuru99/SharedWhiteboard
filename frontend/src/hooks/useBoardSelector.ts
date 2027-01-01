@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { getApiHost } from '../utils/appSession';
 
 export interface Board {
   id: string;
@@ -33,13 +34,6 @@ const getOwnerTokenKey = (boardId: string) =>
 
 const getOwnerToken = (boardId: string): string =>
   localStorage.getItem(getOwnerTokenKey(boardId)) || '';
-
-const getApiHost = () => {
-  const envHost = import.meta.env.VITE_API_BASE_URL;
-  if (envHost && envHost !== '') return envHost;
-  const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
-  return `${protocol}//${window.location.hostname}:8000`;
-};
 
 const copyTextToClipboard = async (text: string): Promise<boolean> => {
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {

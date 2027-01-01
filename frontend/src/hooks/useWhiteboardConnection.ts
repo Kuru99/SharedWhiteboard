@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BoardElement, ConnectionStatus } from '../types/whiteboard';
+import { getApiHost } from '../utils/appSession';
 import type { IncomingDrawStepData, IncomingTextData } from '../utils/whiteboardElements';
 
 export type OutgoingWhiteboardMessage =
@@ -41,15 +42,6 @@ export interface UseWhiteboardConnectionOptions {
   onUndo: (id: string, undoOwner: string, undoId: string) => void;
   onClear: () => void;
 }
-
-const getApiHost = () => {
-  const envHost = import.meta.env.VITE_API_BASE_URL;
-  if (envHost && envHost !== '') {
-    return envHost;
-  }
-  const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
-  return `${protocol}//${window.location.hostname}:8000`;
-};
 
 const getWebSocketHost = () => {
   const envHost = import.meta.env.VITE_WS_BASE_URL;
