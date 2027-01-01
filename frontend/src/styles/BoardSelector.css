@@ -130,41 +130,65 @@
   box-shadow: 0 0 0 3px var(--color-primary-light);
 }
 
-.visibility-toggle {
+.visibility-cards {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-2);
 }
 
-.vis-btn {
+.vis-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
   min-width: 0;
-  min-height: 36px;
-  padding: 0 var(--space-2);
+  min-height: 76px;
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text-secondary);
-  font-size: 0.8rem;
-  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
   transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
-.vis-btn:hover {
+.vis-card:hover {
   border-color: var(--color-primary);
   color: var(--color-text-primary);
 }
 
-.vis-btn.active {
+.vis-card.active {
   border-color: var(--color-primary);
   background: var(--color-primary-light);
   color: var(--color-text-primary);
-  font-weight: 700;
   box-shadow: inset 0 0 0 1px var(--color-primary);
 }
 
-.vis-btn:focus-visible {
+.vis-card:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
+}
+
+.vis-card-header {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-primary);
+}
+
+.vis-card-title {
+  color: var(--color-text-primary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.vis-card-desc {
+  color: var(--color-text-secondary);
+  font-size: 0.7rem;
+  font-weight: 400;
+  line-height: 1.4;
 }
 
 .private-note,
@@ -239,6 +263,9 @@
 }
 
 .password-reveal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   margin: 0;
   color: var(--color-text-primary);
   font-size: var(--font-size-sm);
@@ -274,6 +301,7 @@
 .password-label {
   display: inline-flex;
   align-items: center;
+  gap: var(--space-1);
   width: fit-content;
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
@@ -283,7 +311,7 @@
 
 .password-label--editor {
   background: var(--color-primary-light);
-  color: var(--color-text-primary);
+  color: var(--color-primary-hover);
 }
 
 .password-label--viewer {
@@ -292,16 +320,23 @@
   color: var(--color-text-primary);
 }
 
+.password-value-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
 .password-value {
   display: block;
-  width: 100%;
+  flex: 1 1 auto;
   min-width: 0;
   padding: var(--space-2);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-background);
   color: var(--color-text-primary);
-  font-family: monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.85rem;
   letter-spacing: 0.04em;
   line-height: 1.4;
@@ -311,22 +346,38 @@
 }
 
 .copy-btn {
-  align-self: flex-end;
-  min-width: 72px;
-  min-height: 32px;
-  padding: 0 var(--space-3);
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 68px;
+  min-height: 36px;
+  padding: 0 var(--space-2);
   border: 1px solid var(--color-primary);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text-primary);
+  cursor: pointer;
   font-size: 0.75rem;
   font-weight: 600;
+  white-space: nowrap;
   transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
-.copy-btn:hover {
+.copy-btn:hover:not(:disabled) {
   background: var(--color-primary);
   color: var(--color-surface);
+}
+
+.copy-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.copy-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .btn-go-board {

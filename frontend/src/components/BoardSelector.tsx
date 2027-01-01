@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useBoardSelector } from '../hooks/useBoardSelector';
 import BoardCreateForm from './BoardCreateForm';
 import CreatedBoardInfo from './CreatedBoardInfo';
@@ -8,6 +8,7 @@ import '../styles/BoardSelector.css';
 interface BoardSelectorProps {
   selectedBoardId: string;
   guestId: string;
+  openCreateFormRequest?: number;
   onBoardSelect: (boardId: string, visibility?: 'public' | 'private', title?: string) => void;
   onAccessTokenSet: (boardId: string, token: string) => void;
   onRoleUpdate: (role: 'editor' | 'viewer') => void;
@@ -16,6 +17,7 @@ interface BoardSelectorProps {
 const BoardSelector: React.FC<BoardSelectorProps> = ({
   selectedBoardId,
   guestId,
+  openCreateFormRequest = 0,
   onBoardSelect,
   onAccessTokenSet,
   onRoleUpdate,
@@ -45,11 +47,22 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
     onRoleUpdate,
   });
 
+  const lastHandledRequestRef = useRef(0);
+
+  useEffect(() => {
+    if (openCreateFormRequest > lastHandledRequestRef.current) {
+      lastHandledRequestRef.current = openCreateFormRequest;
+      if (!showCreateForm) {
+        toggleCreateForm();
+      }
+    }
+  }, [openCreateFormRequest, showCreateForm, toggleCreateForm]);
+
   return (
     <div className="board-selector">
       <div className="board-selector-header">
         <h2>ホワイトボード</h2>
-        <button className="btn-new-board" onClick={toggleCreateForm}>
+        <button type="button" className="btn-new-board" onClick={toggleCreateForm}>
           ＋ 新規作成
         </button>
       </div>

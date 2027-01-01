@@ -50,6 +50,7 @@ function WhiteboardApp() {
   // 現在のボードのロール・接続状態
   const [currentRole, setCurrentRole] = useState<'editor' | 'viewer' | null>(null)
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus | null>(null)
+  const [openCreateFormRequest, setOpenCreateFormRequest] = useState(0)
   const sidebarRef = useRef<HTMLElement>(null)
   const prevSidebarOpenRef = useRef(sidebarOpen)
 
@@ -305,6 +306,7 @@ function WhiteboardApp() {
           <BoardSelector
             selectedBoardId={selectedBoardId}
             guestId={guestId}
+            openCreateFormRequest={openCreateFormRequest}
             onBoardSelect={handleBoardSelect}
             onAccessTokenSet={setAccessToken}
             onRoleUpdate={handleRoleUpdate}
@@ -329,7 +331,13 @@ function WhiteboardApp() {
               onConnectionStatusChange={setConnectionStatus}
             />
           ) : (
-            <WelcomeScreen />
+            <WelcomeScreen
+              onCreateBoard={() => {
+                setOpenCreateFormRequest((count) => count + 1)
+                setSidebarOpen(true)
+              }}
+              onOpenBoardList={() => setSidebarOpen(true)}
+            />
           )}
         </main>
       </div>

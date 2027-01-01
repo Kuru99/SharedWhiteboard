@@ -1,4 +1,5 @@
 import React from 'react';
+import { LockIcon, UnlockIcon } from './ui';
 
 export interface BoardCreateFormProps {
   title: string;
@@ -30,36 +31,44 @@ const BoardCreateForm: React.FC<BoardCreateFormProps> = ({
           placeholder="ボード名を入力..."
           value={title}
           onChange={(e) => onTitleChange(e.target.value)}
-          onKeyPress={(e) => e.key === 'Enter' && onSubmit()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && !loading) {
+              onSubmit();
+            }
+          }}
         />
       </div>
       <div className="create-board-field">
         <span className="create-board-label">公開範囲</span>
-        <div className="visibility-toggle" role="group" aria-label="公開範囲">
+        <div className="visibility-cards" role="group" aria-label="公開範囲">
           <button
-            className={`vis-btn ${visibility === 'public' ? 'active' : ''}`}
+            className={`vis-card ${visibility === 'public' ? 'active' : ''}`}
             onClick={() => onVisibilityChange('public')}
             type="button"
             aria-pressed={visibility === 'public'}
           >
-            パブリック
+            <span className="vis-card-header">
+              <UnlockIcon size={16} />
+              <span className="vis-card-title">パブリック</span>
+            </span>
+            <span className="vis-card-desc">リンクを知っている人が閲覧・描画できます。</span>
           </button>
           <button
-            className={`vis-btn ${visibility === 'private' ? 'active' : ''}`}
+            className={`vis-card ${visibility === 'private' ? 'active' : ''}`}
             onClick={() => onVisibilityChange('private')}
             type="button"
             aria-pressed={visibility === 'private'}
           >
-            プライベート
+            <span className="vis-card-header">
+              <LockIcon size={16} />
+              <span className="vis-card-title">プライベート</span>
+            </span>
+            <span className="vis-card-desc">パスワードで参加者を制御できます。</span>
           </button>
         </div>
-        {visibility === 'private' ? (
+        {visibility === 'private' && (
           <p className="private-note">
             パスワードが自動生成されます。作成後に表示されます。
-          </p>
-        ) : (
-          <p className="visibility-note">
-            URLを知っている人は誰でも閲覧・描画できます。
           </p>
         )}
       </div>
