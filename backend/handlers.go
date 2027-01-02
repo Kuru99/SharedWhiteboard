@@ -369,24 +369,15 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 		ipKey := rateLimitIPBoardPasswordKey(clientIP, board.ID)
 		boardKey := rateLimitBoardPasswordKey(board.ID)
 
+		// IP×ボード単位のみ入室拒否に使用する（ボード全体制限による正規ユーザーへのDoSを防ぐ）
 		ipExceeded, ipRetry, err := checkRateLimitExceeded(ipKey, joinPasswordIPBoardLimit)
 		if err != nil {
 			log.Printf("Failed to check IP/board password rate limit: %v", err)
 			http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		boardExceeded, boardRetry, err := checkRateLimitExceeded(boardKey, joinPasswordBoardLimit)
-		if err != nil {
-			log.Printf("Failed to check board password rate limit: %v", err)
-			http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		if ipExceeded || boardExceeded {
-			retryAfter := ipRetry
-			if boardExceeded && boardRetry > retryAfter {
-				retryAfter = boardRetry
-			}
-			writeRateLimitError(w, retryAfter)
+		if ipExceeded {
+			writeRateLimitError(w, ipRetry)
 			return
 		}
 
@@ -397,18 +388,18 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			boardAllowed, boardRetryAfter, boardErr := consumeRateLimit(boardKey, joinPasswordBoardLimit, joinPasswordBoardWindow)
+
+			// ボード全体の失敗回数は監視・ログ用途のみ（正規ユーザーの入室は拒否しない）
+			boardAllowed, _, boardErr := consumeRateLimit(boardKey, joinPasswordBoardLimit, joinPasswordBoardWindow)
 			if boardErr != nil {
-				log.Printf("Failed to update board password rate limit: %v", boardErr)
-				http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
-				return
+				log.Printf("Failed to update board password failure monitor: %v", boardErr)
+			} else if !boardAllowed {
+				log.Printf("[SECURITY] High password failure rate detected for board %s (threshold=%d/%s, monitor only)",
+					board.ID, joinPasswordBoardLimit, joinPasswordBoardWindow)
 			}
-			if !ipAllowed || !boardAllowed {
-				retryAfter := ipRetryAfter
-				if !boardAllowed && boardRetryAfter > retryAfter {
-					retryAfter = boardRetryAfter
-				}
-				writeRateLimitError(w, retryAfter)
+
+			if !ipAllowed {
+				writeRateLimitError(w, ipRetryAfter)
 				return
 			}
 			http.Error(w, "Invalid password", http.StatusUnauthorized)
