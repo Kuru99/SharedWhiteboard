@@ -269,6 +269,7 @@ const WhiteboardToolbar: React.FC<WhiteboardToolbarProps> = ({
           id="toolbar-settings-panel"
           className="toolbar-settings"
           aria-label="描画設定"
+          onPointerDown={(e) => e.stopPropagation()}
         >
           {tool !== 'eraser' && (
             <div className="tool-group settings-group" role="group" aria-label="色">
