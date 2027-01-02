@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getApiHost } from '../utils/appSession';
+import {
+  getApiHost,
+  getGuestToken,
+  getOwnerTokens,
+  setGuestIdentity,
+} from '../utils/appSession';
 
 export interface Board {
   id: string;
@@ -27,6 +32,7 @@ export interface UseBoardSelectorOptions {
   onBoardSelect: (boardId: string, visibility?: 'public' | 'private', title?: string) => void;
   onAccessTokenSet: (boardId: string, token: string) => void;
   onRoleUpdate: (role: 'editor' | 'viewer') => void;
+  onGuestIdUpdate?: (guestId: string) => void;
 }
 
 const getOwnerTokenKey = (boardId: string) =>
@@ -74,6 +80,7 @@ export const useBoardSelector = ({
   onBoardSelect,
   onAccessTokenSet,
   onRoleUpdate,
+  onGuestIdUpdate,
 }: UseBoardSelectorOptions) => {
   const [boards, setBoards] = useState<Board[]>([]);
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -90,14 +97,24 @@ export const useBoardSelector = ({
   const fetchBoards = useCallback(async () => {
     try {
       const apiHost = getApiHost();
-      // 自分のプライベートボードも取得するためownerIdを付与
-      const response = await fetch(`${apiHost}/api/boards?ownerId=${encodeURIComponent(guestId)}`);
+      const ownerTokens = getOwnerTokens();
+      const response = Object.keys(ownerTokens).length > 0
+        ? await fetch(`${apiHost}/api/boards/mine`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ owner_tokens: ownerTokens }),
+          })
+        : await fetch(`${apiHost}/api/boards`);
+      if (!response.ok) {
+        console.error('Failed to fetch boards:', response.status);
+        return;
+      }
       const data = await response.json();
       setBoards(data || []);
     } catch (error) {
       console.error('Failed to fetch boards:', error);
     }
-  }, [guestId]);
+  }, []);
 
   useEffect(() => {
     fetchBoards();
@@ -113,18 +130,32 @@ export const useBoardSelector = ({
     setFeedback(null);
     try {
       const apiHost = getApiHost();
+      const guestToken = getGuestToken();
+      const createPayload: {
+        title: string;
+        visibility: 'public' | 'private';
+        owner_id: string;
+        guest_token?: string;
+      } = {
+        title: newBoardTitle,
+        visibility: newBoardVisibility,
+        owner_id: guestId,
+      };
+      if (guestToken) {
+        createPayload.guest_token = guestToken;
+      }
       const response = await fetch(`${apiHost}/api/boards/create`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: newBoardTitle,
-          visibility: newBoardVisibility,
-          owner_id: guestId,
-        }),
+        body: JSON.stringify(createPayload),
       });
 
       if (response.ok) {
         const data = await response.json();
+        setGuestIdentity(data.guest_id, data.guest_token);
+        if (typeof data.guest_id === 'string' && data.guest_id) {
+          onGuestIdUpdate?.(data.guest_id);
+        }
         if (typeof data.owner_token === 'string' && data.owner_token) {
           localStorage.setItem(
             getOwnerTokenKey(data.board.id),

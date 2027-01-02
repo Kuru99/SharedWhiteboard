@@ -11,8 +11,11 @@ import type { ConnectionStatus } from './types/whiteboard'
 import {
   type BoardVisibility,
   getOrCreateGuestId,
+  getGuestToken,
+  setGuestIdentity,
   getAccessToken,
   setAccessToken,
+  getBoardAuthHeaders,
   getApiHost,
   joinPublicBoard,
 } from './utils/appSession'
@@ -23,9 +26,8 @@ interface AppNotification {
   message: string
 }
 
-const guestId = getOrCreateGuestId()
-
 function WhiteboardApp() {
+  const [guestId, setGuestId] = useState(() => getOrCreateGuestId())
   const [selectedBoardId, setSelectedBoardId] = useState(() => {
     let isReload = false
     if (window.performance) {
@@ -107,7 +109,17 @@ function WhiteboardApp() {
     let cancelled = false
     ;(async () => {
       try {
-        const res = await fetch(`${getApiHost()}/api/boards/info?boardId=${encodeURIComponent(boardId)}`)
+        const res = await fetch(
+          `${getApiHost()}/api/boards/info?boardId=${encodeURIComponent(boardId)}`,
+          { headers: getBoardAuthHeaders(boardId) },
+        )
+        if (res.status === 401) {
+          if (cancelled) return
+          setJoinModalBoard({ id: boardId, title: 'プライベートボード', visibility: 'private' })
+          setSelectedBoardId('')
+          setRestoredBoardReady(true)
+          return
+        }
         if (!res.ok) {
           throw new Error(`Failed to restore board session: ${res.status}`)
         }
@@ -116,6 +128,7 @@ function WhiteboardApp() {
         if (visibility === 'public') {
           const session = await joinPublicBoard(boardId, guestId)
           if (cancelled) return
+          setGuestId(session.guestId)
           setAccessToken(boardId, session.accessToken)
           setCurrentRole(session.role)
         } else if (!getAccessToken(boardId)) {
@@ -160,13 +173,25 @@ function WhiteboardApp() {
     ;(async () => {
       try {
         const apiHost = getApiHost()
+        const guestToken = getGuestToken()
+        const payload: { invite_token: string; guest_id: string; guest_token?: string } = {
+          invite_token: pendingInviteToken,
+          guest_id: guestId,
+        }
+        if (guestToken) {
+          payload.guest_token = guestToken
+        }
         const res = await fetch(`${apiHost}/api/boards/invite/use`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ invite_token: pendingInviteToken, guest_id: guestId }),
+          body: JSON.stringify(payload),
         })
         if (res.ok) {
           const data = await res.json()
+          setGuestIdentity(data.guest_id, data.guest_token)
+          if (typeof data.guest_id === 'string' && data.guest_id) {
+            setGuestId(data.guest_id)
+          }
           setAccessToken(data.board.id, data.access_token)
           setCurrentRole(data.role)
           setConnectionStatus(null)
@@ -194,15 +219,21 @@ function WhiteboardApp() {
         setPendingInviteToken(null)
       }
     })()
-  }, [pendingInviteToken])
+  }, [pendingInviteToken, guestId])
 
   const handleBoardSelect = useCallback(async (boardId: string, visibility?: BoardVisibility, title?: string) => {
     // プライベートボードかつトークンなし → 入室モーダルを表示
     if (visibility === 'private' && !getAccessToken(boardId)) {
-      // ボード情報を取得して表示
+      if (title) {
+        setJoinModalBoard({ id: boardId, title, visibility: 'private' })
+        return
+      }
       try {
         const apiHost = getApiHost()
-        const res = await fetch(`${apiHost}/api/boards/info?boardId=${boardId}`)
+        const res = await fetch(
+          `${apiHost}/api/boards/info?boardId=${encodeURIComponent(boardId)}`,
+          { headers: getBoardAuthHeaders(boardId) },
+        )
         if (res.ok) {
           const board = await res.json()
           setJoinModalBoard({
@@ -210,6 +241,8 @@ function WhiteboardApp() {
             title: board.title,
             visibility: board.visibility === 'private' ? 'private' : 'public',
           })
+        } else if (res.status === 401) {
+          setJoinModalBoard({ id: boardId, title: 'プライベートボード', visibility: 'private' })
         }
       } catch (e) {
         console.error('Failed to fetch board info:', e)
@@ -219,6 +252,7 @@ function WhiteboardApp() {
     if (visibility === 'public') {
       try {
         const session = await joinPublicBoard(boardId, guestId)
+        setGuestId(session.guestId)
         setAccessToken(boardId, session.accessToken)
         setCurrentRole(session.role)
       } catch (e) {
@@ -241,7 +275,7 @@ function WhiteboardApp() {
       setSelectedBoardVisibility(null)
     }
     setSidebarOpen(false)
-  }, [selectedBoardId])
+  }, [selectedBoardId, guestId])
 
   useEffect(() => {
     const boardId = new URLSearchParams(window.location.search).get('boardId')
@@ -250,7 +284,14 @@ function WhiteboardApp() {
     ;(async () => {
       try {
         const apiHost = getApiHost()
-        const res = await fetch(`${apiHost}/api/boards/info?boardId=${encodeURIComponent(boardId)}`)
+        const res = await fetch(
+          `${apiHost}/api/boards/info?boardId=${encodeURIComponent(boardId)}`,
+          { headers: getBoardAuthHeaders(boardId) },
+        )
+        if (res.status === 401) {
+          setJoinModalBoard({ id: boardId, title: 'プライベートボード', visibility: 'private' })
+          return
+        }
         if (!res.ok) {
           console.error('Failed to load board from URL:', res.status)
           return
@@ -283,7 +324,10 @@ function WhiteboardApp() {
     ;(async () => {
       try {
         const apiHost = getApiHost()
-        const res = await fetch(`${apiHost}/api/boards/info?boardId=${selectedBoardId}`)
+        const res = await fetch(
+          `${apiHost}/api/boards/info?boardId=${encodeURIComponent(selectedBoardId)}`,
+          { headers: getBoardAuthHeaders(selectedBoardId) },
+        )
         if (!res.ok) return
         const board = await res.json()
         setSelectedBoardTitle(board.title || '')
@@ -330,6 +374,7 @@ function WhiteboardApp() {
             onBoardSelect={handleBoardSelect}
             onAccessTokenSet={setAccessToken}
             onRoleUpdate={handleRoleUpdate}
+            onGuestIdUpdate={setGuestId}
           />
         </aside>
         {sidebarOpen && (
@@ -368,6 +413,7 @@ function WhiteboardApp() {
           board={joinModalBoard}
           guestId={guestId}
           onSuccess={handleJoinSuccess}
+          onGuestIdUpdate={setGuestId}
           onClose={() => setJoinModalBoard(null)}
         />
       )}

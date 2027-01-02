@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { getApiHost, getGuestToken, setGuestIdentity } from '../utils/appSession';
 import { Button, Input, LockIcon, Modal } from './ui';
 import './JoinBoardModal.css';
 
@@ -6,17 +7,17 @@ interface JoinBoardModalProps {
   board: { id: string; title: string; visibility: string };
   guestId: string;
   onSuccess: (boardId: string, token: string, role: 'editor' | 'viewer') => void;
+  onGuestIdUpdate?: (guestId: string) => void;
   onClose: () => void;
 }
 
-const getApiHost = () => {
-  const envHost = import.meta.env.VITE_API_BASE_URL;
-  if (envHost && envHost !== '') return envHost;
-  const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
-  return `${protocol}//${window.location.hostname}:8000`;
-};
-
-const JoinBoardModal: React.FC<JoinBoardModalProps> = ({ board, guestId, onSuccess, onClose }) => {
+const JoinBoardModal: React.FC<JoinBoardModalProps> = ({
+  board,
+  guestId,
+  onSuccess,
+  onGuestIdUpdate,
+  onClose,
+}) => {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -31,17 +32,31 @@ const JoinBoardModal: React.FC<JoinBoardModalProps> = ({ board, guestId, onSucce
     setError('');
     try {
       const apiHost = getApiHost();
+      const guestToken = getGuestToken();
+      const payload: {
+        board_id: string;
+        password: string;
+        guest_id: string;
+        guest_token?: string;
+      } = {
+        board_id: board.id,
+        password: password.trim(),
+        guest_id: guestId,
+      };
+      if (guestToken) {
+        payload.guest_token = guestToken;
+      }
       const res = await fetch(`${apiHost}/api/boards/join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          board_id: board.id,
-          password: password.trim(),
-          guest_id: guestId,
-        }),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
         const data = await res.json();
+        setGuestIdentity(data.guest_id, data.guest_token);
+        if (typeof data.guest_id === 'string' && data.guest_id) {
+          onGuestIdUpdate?.(data.guest_id);
+        }
         onSuccess(board.id, data.access_token, data.role);
       } else if (res.status === 401) {
         setError('パスワードが違います。');

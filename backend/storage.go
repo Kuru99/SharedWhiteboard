@@ -1,17 +1,23 @@
 package main
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-redis/redis/v8"
+	"github.com/google/uuid"
 )
 
 // Role はボードへのアクセス権限
@@ -31,15 +37,18 @@ const (
 )
 
 // Board はホワイトボードのメタデータ
+// EditPassword / ViewPassword は既存の平文Redisデータ読み取り互換用であり、新規保存では使用しない。
 type Board struct {
-	ID           string     `json:"id"`
-	Title        string     `json:"title"`
-	Visibility   Visibility `json:"visibility"`
-	EditPassword string     `json:"edit_password,omitempty"`
-	ViewPassword string     `json:"view_password,omitempty"`
-	OwnerID      string     `json:"owner_id"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	ID               string     `json:"id"`
+	Title            string     `json:"title"`
+	Visibility       Visibility `json:"visibility"`
+	EditPasswordHash string     `json:"edit_password_hash,omitempty"`
+	ViewPasswordHash string     `json:"view_password_hash,omitempty"`
+	EditPassword     string     `json:"edit_password,omitempty"`
+	ViewPassword     string     `json:"view_password,omitempty"`
+	OwnerID          string     `json:"owner_id"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 // BoardPublic は機密情報をJSON応答に含めない公開用メタデータ
@@ -73,9 +82,10 @@ var (
 	randRead = rand.Read
 	randInt  = rand.Int
 
-	errBoardNotFound = errors.New("board not found")
-	errForbidden     = errors.New("forbidden")
-	errTokenConflict = errors.New("token key already exists")
+	errBoardNotFound          = errors.New("board not found")
+	errForbidden              = errors.New("forbidden")
+	errTokenConflict          = errors.New("token key already exists")
+	errGuestIdentityForbidden = errors.New("guest identity verification failed")
 )
 
 const createBoardScript = `
@@ -537,10 +547,170 @@ func deleteBoardAtomically(boardId, ownerToken string, checkOwner bool) error {
 	}
 }
 
-// hashOwnerToken は作成者トークンのハッシュを計算する
-func hashOwnerToken(token string) string {
+const (
+	passwordHashAlgorithm  = "pbkdf2-sha256"
+	passwordHashIterations = 210000
+	passwordSaltLength     = 16
+	passwordKeyLength      = 32
+)
+
+// pbkdf2SHA256 は RFC 2898 / RFC 8018 準拠の PBKDF2-HMAC-SHA256 を標準ライブラリのみで計算する。
+func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
+	hashLen := sha256.Size
+	numBlocks := (keyLen + hashLen - 1) / hashLen
+
+	var buf [4]byte
+	dk := make([]byte, 0, numBlocks*hashLen)
+	U := make([]byte, hashLen)
+	for block := 1; block <= numBlocks; block++ {
+		mac := hmac.New(sha256.New, password)
+		mac.Write(salt)
+		binary.BigEndian.PutUint32(buf[:], uint32(block))
+		mac.Write(buf[:])
+		dk = mac.Sum(dk)
+		t := dk[len(dk)-hashLen:]
+		copy(U, t)
+
+		for n := 2; n <= iter; n++ {
+			mac.Reset()
+			mac.Write(U)
+			U = U[:0]
+			U = mac.Sum(U)
+			for i := range U {
+				t[i] ^= U[i]
+			}
+		}
+	}
+	return dk[:keyLen]
+}
+
+// hashPassword はソルト付き PBKDF2-HMAC-SHA256 ハッシュ文字列を生成する。
+func hashPassword(password string) (string, error) {
+	salt := make([]byte, passwordSaltLength)
+	if _, err := randRead(salt); err != nil {
+		return "", fmt.Errorf("failed to generate password salt: %w", err)
+	}
+	dk := pbkdf2SHA256([]byte(password), salt, passwordHashIterations, passwordKeyLength)
+	return fmt.Sprintf(
+		"$%s$i=%d$%s$%s",
+		passwordHashAlgorithm,
+		passwordHashIterations,
+		base64.RawStdEncoding.EncodeToString(salt),
+		base64.RawStdEncoding.EncodeToString(dk),
+	), nil
+}
+
+// verifyPasswordHash は保存済みの PBKDF2-HMAC-SHA256 ハッシュと入力パスワードを定数時間比較する。
+func verifyPasswordHash(password, encodedHash string) bool {
+	parts := strings.Split(encodedHash, "$")
+	if len(parts) != 5 || parts[0] != "" || parts[1] != passwordHashAlgorithm {
+		return false
+	}
+	if !strings.HasPrefix(parts[2], "i=") {
+		return false
+	}
+	iterations, err := strconv.Atoi(strings.TrimPrefix(parts[2], "i="))
+	if err != nil || iterations <= 0 {
+		return false
+	}
+	salt, err := base64.RawStdEncoding.DecodeString(parts[3])
+	if err != nil || len(salt) == 0 {
+		return false
+	}
+	expectedDK, err := base64.RawStdEncoding.DecodeString(parts[4])
+	if err != nil || len(expectedDK) == 0 {
+		return false
+	}
+	actualDK := pbkdf2SHA256([]byte(password), salt, iterations, len(expectedDK))
+	return subtle.ConstantTimeCompare(actualDK, expectedDK) == 1
+}
+
+// verifyBoardPassword はボードの編集用・閲覧用パスワードを検証する。
+// 戻り値: (role, matched, needsLegacyMigration)
+func verifyBoardPassword(board *Board, password string) (Role, bool, bool) {
+	if board == nil || password == "" {
+		return "", false, false
+	}
+	hasLegacyPlaintext := board.EditPassword != "" || board.ViewPassword != ""
+
+	if board.EditPasswordHash != "" {
+		if verifyPasswordHash(password, board.EditPasswordHash) {
+			return RoleEditor, true, hasLegacyPlaintext
+		}
+	} else if board.EditPassword != "" {
+		if subtle.ConstantTimeCompare([]byte(password), []byte(board.EditPassword)) == 1 {
+			return RoleEditor, true, true
+		}
+	}
+
+	if board.ViewPasswordHash != "" {
+		if verifyPasswordHash(password, board.ViewPasswordHash) {
+			return RoleViewer, true, hasLegacyPlaintext
+		}
+	} else if board.ViewPassword != "" {
+		if subtle.ConstantTimeCompare([]byte(password), []byte(board.ViewPassword)) == 1 {
+			return RoleViewer, true, true
+		}
+	}
+
+	return "", false, false
+}
+
+// migrateLegacyBoardPasswords は既存の平文パスワードをハッシュ化してRedis上のメタデータを更新する。
+func migrateLegacyBoardPasswords(board *Board) error {
+	if board == nil {
+		return nil
+	}
+	updated := *board
+	changed := false
+
+	if updated.EditPasswordHash == "" && updated.EditPassword != "" {
+		hash, err := hashPassword(updated.EditPassword)
+		if err != nil {
+			return err
+		}
+		updated.EditPasswordHash = hash
+		updated.EditPassword = ""
+		changed = true
+	} else if updated.EditPassword != "" {
+		updated.EditPassword = ""
+		changed = true
+	}
+
+	if updated.ViewPasswordHash == "" && updated.ViewPassword != "" {
+		hash, err := hashPassword(updated.ViewPassword)
+		if err != nil {
+			return err
+		}
+		updated.ViewPasswordHash = hash
+		updated.ViewPassword = ""
+		changed = true
+	} else if updated.ViewPassword != "" {
+		updated.ViewPassword = ""
+		changed = true
+	}
+
+	if !changed {
+		return nil
+	}
+
+	data, err := json.Marshal(updated)
+	if err != nil {
+		return err
+	}
+	metaKey := fmt.Sprintf(boardMetaKey, updated.ID)
+	return rdb.Set(ctx, metaKey, data, 0).Err()
+}
+
+// hashToken は高エントロピーなランダムトークン（Owner Token / Guest Token）のSHA-256ハッシュを計算する。
+func hashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// hashOwnerToken は作成者トークンのハッシュを計算する
+func hashOwnerToken(token string) string {
+	return hashToken(token)
 }
 
 // saveOwnerToken は作成者トークンのハッシュを保存する
@@ -561,5 +731,40 @@ func verifyOwnerToken(boardId, token string) bool {
 		return false
 	}
 
-	return storedHash == hashOwnerToken(token)
+	return subtle.ConstantTimeCompare([]byte(storedHash), []byte(hashOwnerToken(token))) == 1
+}
+
+// resolveOrIssueGuestIdentity はサーバー側で検証済みのGuestIDを返す。
+// 登録済みのGuestIDに対して正しいguest_tokenが提示されない場合は拒否する。
+// 未登録または未指定の場合はクライアント指定値を使わず、新しいGuestIDとguest_tokenを発行する。
+func resolveOrIssueGuestIdentity(requestedGuestID, requestedGuestToken string) (string, string, error) {
+	trimmedID := strings.TrimSpace(requestedGuestID)
+	if trimmedID != "" {
+		key := fmt.Sprintf(guestTokenKey, trimmedID)
+		storedHash, err := rdb.Get(ctx, key).Result()
+		if err == nil {
+			if requestedGuestToken != "" &&
+				subtle.ConstantTimeCompare([]byte(storedHash), []byte(hashToken(requestedGuestToken))) == 1 {
+				return trimmedID, "", nil
+			}
+			return "", "", errGuestIdentityForbidden
+		} else if err != redis.Nil {
+			return "", "", err
+		}
+	}
+
+	newGuestID := "guest-" + uuid.New().String()
+	newGuestToken, err := generateToken(32)
+	if err != nil {
+		return "", "", err
+	}
+	key := fmt.Sprintf(guestTokenKey, newGuestID)
+	ok, err := rdb.SetNX(ctx, key, hashToken(newGuestToken), 0).Err()
+	if err != nil {
+		return "", "", err
+	}
+	if !ok {
+		return "", "", errTokenConflict
+	}
+	return newGuestID, newGuestToken, nil
 }

@@ -13,6 +13,7 @@ interface BoardSelectorProps {
   onBoardSelect: (boardId: string, visibility?: 'public' | 'private', title?: string) => void;
   onAccessTokenSet: (boardId: string, token: string) => void;
   onRoleUpdate: (role: 'editor' | 'viewer') => void;
+  onGuestIdUpdate?: (guestId: string) => void;
 }
 
 const BoardSelector: React.FC<BoardSelectorProps> = ({
@@ -22,6 +23,7 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
   onBoardSelect,
   onAccessTokenSet,
   onRoleUpdate,
+  onGuestIdUpdate,
 }) => {
   const {
     boards,
@@ -47,6 +49,7 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
     onBoardSelect,
     onAccessTokenSet,
     onRoleUpdate,
+    onGuestIdUpdate,
   });
 
   const [boardToDelete, setBoardToDelete] = useState<{ id: string; title: string } | null>(null);

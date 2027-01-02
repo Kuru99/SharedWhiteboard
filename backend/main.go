@@ -33,6 +33,7 @@ var (
 	inviteTokenKey               = "whiteboard-invite:%s"   // 招待トークン（%sはtoken）
 	boardInvitesKey              = "whiteboard-invites:%s"  // ボードに紐づく招待トークン（%sはboardId）
 	ownerTokenKey                = "whiteboard-owner:%s"    // 作成者トークンのハッシュ（%sはboardId）
+	guestTokenKey                = "whiteboard-guest:%s"    // ゲストトークンのハッシュ（%sはguestId）
 	channelName                  = "whiteboard-draw"
 	boardDeletedChannelName      = "whiteboard-board-deleted"
 )
@@ -53,6 +54,7 @@ func main() {
 
 	// CORSミドルウェアでラップされたハンドラー
 	http.HandleFunc("/api/boards", corsMiddleware(handleGetBoards))
+	http.HandleFunc("/api/boards/mine", corsMiddleware(handleGetMyBoards))
 	http.HandleFunc("/api/boards/create", corsMiddleware(handleCreateBoard))
 	http.HandleFunc("/api/boards/delete", corsMiddleware(handleDeleteBoard))
 	http.HandleFunc("/api/boards/join", corsMiddleware(handleJoinBoard))
@@ -95,7 +97,7 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Admin-Token")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Admin-Token, X-Access-Token, X-Owner-Token, Authorization")
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)

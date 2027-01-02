@@ -13,14 +13,46 @@ import (
 	"github.com/google/uuid"
 )
 
-// handleGetBoards はボード一覧を返す（パブリックのみ or ownerIdクエリ対応）
+// boardCreateResponse は作成直後のみ生成した平文パスワードを返すためのレスポンス型。
+// ハッシュ値（edit_password_hash / view_password_hash）は含めない。
+type boardCreateResponse struct {
+	ID           string     `json:"id"`
+	Title        string     `json:"title"`
+	Visibility   Visibility `json:"visibility"`
+	EditPassword string     `json:"edit_password,omitempty"`
+	ViewPassword string     `json:"view_password,omitempty"`
+	OwnerID      string     `json:"owner_id"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+}
+
+func toBoardPublic(board *Board) BoardPublic {
+	return BoardPublic{
+		ID:         board.ID,
+		Title:      board.Title,
+		Visibility: board.Visibility,
+		OwnerID:    board.OwnerID,
+		CreatedAt:  board.CreatedAt,
+		UpdatedAt:  board.UpdatedAt,
+	}
+}
+
+func extractAccessTokenFromRequest(r *http.Request) string {
+	if token := strings.TrimSpace(r.Header.Get("X-Access-Token")); token != "" {
+		return token
+	}
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
+		return strings.TrimSpace(authHeader[7:])
+	}
+	return strings.TrimSpace(r.URL.Query().Get("accessToken"))
+}
+
+// handleGetBoards は公開ボードの一覧を返す。
+// クライアント指定のownerIdによる非公開ボード取得は許可しない。
 func handleGetBoards(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
-	// ownerIdクエリがあれば自分のプライベートボードも返す
-	ownerID := strings.TrimSpace(r.URL.Query().Get("ownerId"))
-
-	// 全ボードIDを取得
 	boardIds, err := rdb.SMembers(ctx, allBoardsKey).Result()
 	if err != nil {
 		// 後方互換: allBoardsKeyがない場合はboardsIndexKeyを使う
@@ -38,26 +70,62 @@ func handleGetBoards(w http.ResponseWriter, r *http.Request) {
 		if err != nil || board == nil {
 			continue
 		}
-
-		// 公開範囲フィルタリング
-		if board.Visibility == VisibilityPrivate && board.OwnerID != ownerID {
+		if board.Visibility == VisibilityPrivate {
 			continue
 		}
-
-		boards = append(boards, BoardPublic{
-			ID:         board.ID,
-			Title:      board.Title,
-			Visibility: board.Visibility,
-			OwnerID:    board.OwnerID,
-			CreatedAt:  board.CreatedAt,
-			UpdatedAt:  board.UpdatedAt,
-		})
+		boards = append(boards, toBoardPublic(board))
 	}
 
 	json.NewEncoder(w).Encode(boards)
 }
 
-// handleBoardInfo はボードの公開情報を返す（パスワード除く）
+// handleGetMyBoards は公開ボードと、owner_tokenの検証に成功した自分の非公開ボードを返す。
+func handleGetMyBoards(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		OwnerTokens map[string]string `json:"owner_tokens"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return
+	}
+
+	boardIds, err := rdb.SMembers(ctx, allBoardsKey).Result()
+	if err != nil {
+		boardIds, err = rdb.SMembers(ctx, boardsIndexKey).Result()
+		if err != nil {
+			log.Printf("Failed to get board IDs: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+	}
+
+	boards := []BoardPublic{}
+	for _, boardId := range boardIds {
+		board, err := getBoard(boardId)
+		if err != nil || board == nil {
+			continue
+		}
+		if board.Visibility == VisibilityPrivate {
+			ownerToken := req.OwnerTokens[board.ID]
+			if ownerToken == "" || !verifyOwnerToken(board.ID, ownerToken) {
+				continue
+			}
+		}
+		boards = append(boards, toBoardPublic(board))
+	}
+
+	json.NewEncoder(w).Encode(boards)
+}
+
+// handleBoardInfo はボードの公開情報を返す（パスワード・ハッシュ除く）。
+// 非公開ボードは有効なSessionトークンまたはOwner Tokenで認証された場合のみ返す。
 func handleBoardInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
@@ -77,14 +145,18 @@ func handleBoardInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	json.NewEncoder(w).Encode(BoardPublic{
-		ID:         board.ID,
-		Title:      board.Title,
-		Visibility: board.Visibility,
-		OwnerID:    board.OwnerID,
-		CreatedAt:  board.CreatedAt,
-		UpdatedAt:  board.UpdatedAt,
-	})
+	if board.Visibility == VisibilityPrivate {
+		accessToken := extractAccessTokenFromRequest(r)
+		ownerToken := strings.TrimSpace(r.Header.Get("X-Owner-Token"))
+		_, hasValidSession := resolveSession(boardId, accessToken, board)
+		hasValidOwner := ownerToken != "" && verifyOwnerToken(boardId, ownerToken)
+		if !hasValidSession && !hasValidOwner {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+	}
+
+	json.NewEncoder(w).Encode(toBoardPublic(board))
 }
 
 // handleCreateBoard は新しいボードを作成する
@@ -100,6 +172,7 @@ func handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 		Title      string     `json:"title"`
 		Visibility Visibility `json:"visibility"`
 		OwnerID    string     `json:"owner_id"`
+		GuestToken string     `json:"guest_token"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -140,22 +213,53 @@ func handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:  now,
 	}
 
-	// プライベートボードはパスワードとオーナー用Sessionを事前に生成する
+	// プライベートボードはパスワード（ハッシュのみ保存）とオーナー用Sessionを事前に生成する
 	accessToken := ""
 	var sessData []byte
+	plainEditPassword := ""
+	plainViewPassword := ""
+	issuedGuestID := ""
+	issuedGuestToken := ""
 	if req.Visibility == VisibilityPrivate {
-		board.EditPassword, err = generatePassword()
+		plainEditPassword, err = generatePassword()
 		if err != nil {
 			log.Printf("Failed to generate edit password: %v", err)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
-		board.ViewPassword, err = generatePassword()
+		plainViewPassword, err = generatePassword()
 		if err != nil {
 			log.Printf("Failed to generate view password: %v", err)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
+		board.EditPasswordHash, err = hashPassword(plainEditPassword)
+		if err != nil {
+			log.Printf("Failed to hash edit password: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		board.ViewPasswordHash, err = hashPassword(plainViewPassword)
+		if err != nil {
+			log.Printf("Failed to hash view password: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+
+		guestID, newGuestToken, err := resolveOrIssueGuestIdentity(req.OwnerID, req.GuestToken)
+		if err != nil {
+			if errors.Is(err, errGuestIdentityForbidden) {
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+			log.Printf("Failed to resolve guest identity: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		issuedGuestID = guestID
+		issuedGuestToken = newGuestToken
+		board.OwnerID = guestID
+
 		accessToken, err = generateToken(24)
 		if err != nil {
 			log.Printf("Failed to generate owner access token: %v", err)
@@ -165,7 +269,7 @@ func handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 		sessData, err = json.Marshal(Session{
 			BoardID:   boardId,
 			Role:      RoleEditor,
-			GuestID:   req.OwnerID,
+			GuestID:   guestID,
 			CreatedAt: now,
 		})
 		if err != nil {
@@ -188,12 +292,29 @@ func handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"board":        board,
+	resp := map[string]interface{}{
+		"board": boardCreateResponse{
+			ID:           board.ID,
+			Title:        board.Title,
+			Visibility:   board.Visibility,
+			EditPassword: plainEditPassword,
+			ViewPassword: plainViewPassword,
+			OwnerID:      board.OwnerID,
+			CreatedAt:    board.CreatedAt,
+			UpdatedAt:    board.UpdatedAt,
+		},
 		"access_token": accessToken,
 		"owner_token":  ownerToken,
-	})
+	}
+	if issuedGuestID != "" {
+		resp["guest_id"] = issuedGuestID
+	}
+	if issuedGuestToken != "" {
+		resp["guest_token"] = issuedGuestToken
+	}
+
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(resp)
 }
 
 // handleJoinBoard は公開参加またはパスワード入室のSessionトークンを発行する。
@@ -206,9 +327,10 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		BoardID  string `json:"board_id"`
-		Password string `json:"password"`
-		GuestID  string `json:"guest_id"`
+		BoardID    string `json:"board_id"`
+		Password   string `json:"password"`
+		GuestID    string `json:"guest_id"`
+		GuestToken string `json:"guest_token"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -222,51 +344,39 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if board.Visibility == VisibilityPublic {
-		// パブリックボードは自動でeditor
-		if strings.TrimSpace(req.GuestID) == "" {
-			http.Error(w, "Guest ID is required", http.StatusBadRequest)
+	role := RoleEditor
+	if board.Visibility == VisibilityPrivate {
+		if req.Password == "" {
+			http.Error(w, "Invalid password", http.StatusUnauthorized)
 			return
 		}
-		token, err := createSession(req.BoardID, RoleEditor, req.GuestID)
-		if err != nil {
-			if errors.Is(err, errBoardNotFound) {
-				http.Error(w, "Board not found", http.StatusNotFound)
-				return
+
+		matchedRole, ok, needsMigration := verifyBoardPassword(board, req.Password)
+		if !ok {
+			http.Error(w, "Invalid password", http.StatusUnauthorized)
+			return
+		}
+		role = matchedRole
+
+		if needsMigration {
+			if err := migrateLegacyBoardPasswords(board); err != nil {
+				log.Printf("Failed to migrate legacy board passwords for board %s: %v", board.ID, err)
 			}
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		}
+	}
+
+	guestID, newGuestToken, err := resolveOrIssueGuestIdentity(req.GuestID, req.GuestToken)
+	if err != nil {
+		if errors.Is(err, errGuestIdentityForbidden) {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]string{
-			"access_token": token,
-			"role":         string(RoleEditor),
-		})
+		log.Printf("Failed to resolve guest identity: %v", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
 
-	if req.Password == "" {
-		http.Error(w, "Invalid password", http.StatusUnauthorized)
-		return
-	}
-
-	// プライベートボード: パスワード検証
-	var role Role
-
-	switch req.Password {
-	case board.EditPassword:
-		role = RoleEditor
-	case board.ViewPassword:
-		role = RoleViewer
-	default:
-		http.Error(w, "Invalid password", http.StatusUnauthorized)
-		return
-	}
-	if strings.TrimSpace(req.GuestID) == "" {
-		http.Error(w, "Guest ID is required", http.StatusBadRequest)
-		return
-	}
-
-	token, err := createSession(req.BoardID, role, req.GuestID)
+	token, err := createSession(req.BoardID, role, guestID)
 	if err != nil {
 		if errors.Is(err, errBoardNotFound) {
 			http.Error(w, "Board not found", http.StatusNotFound)
@@ -276,10 +386,16 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	json.NewEncoder(w).Encode(map[string]string{
+	resp := map[string]string{
 		"access_token": token,
 		"role":         string(role),
-	})
+		"guest_id":     guestID,
+	}
+	if newGuestToken != "" {
+		resp["guest_token"] = newGuestToken
+	}
+
+	json.NewEncoder(w).Encode(resp)
 }
 
 // handleCreateInvite は招待トークンを生成する
@@ -347,14 +463,11 @@ func handleUseInvite(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		InviteToken string `json:"invite_token"`
 		GuestID     string `json:"guest_id"`
+		GuestToken  string `json:"guest_token"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request", http.StatusBadRequest)
-		return
-	}
-	if strings.TrimSpace(req.GuestID) == "" {
-		http.Error(w, "Guest ID is required", http.StatusBadRequest)
 		return
 	}
 
@@ -381,8 +494,19 @@ func handleUseInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	guestID, newGuestToken, err := resolveOrIssueGuestIdentity(req.GuestID, req.GuestToken)
+	if err != nil {
+		if errors.Is(err, errGuestIdentityForbidden) {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		log.Printf("Failed to resolve guest identity: %v", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
 	// セッション発行
-	token, err := createSession(invite.BoardID, invite.Role, req.GuestID)
+	token, err := createSession(invite.BoardID, invite.Role, guestID)
 	if err != nil {
 		if errors.Is(err, errBoardNotFound) {
 			http.Error(w, "Board not found", http.StatusNotFound)
@@ -392,18 +516,17 @@ func handleUseInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	resp := map[string]interface{}{
 		"access_token": token,
 		"role":         string(invite.Role),
-		"board": BoardPublic{
-			ID:         board.ID,
-			Title:      board.Title,
-			Visibility: board.Visibility,
-			OwnerID:    board.OwnerID,
-			CreatedAt:  board.CreatedAt,
-			UpdatedAt:  board.UpdatedAt,
-		},
-	})
+		"board":        toBoardPublic(board),
+		"guest_id":     guestID,
+	}
+	if newGuestToken != "" {
+		resp["guest_token"] = newGuestToken
+	}
+
+	json.NewEncoder(w).Encode(resp)
 }
 
 // handleDeleteBoard は作成者のみボードを削除できるようにする
