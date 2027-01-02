@@ -163,8 +163,26 @@ func TestAPI無効な招待トークン(t *testing.T) {
 		`{"invite_token":"invalid-token"}`, nil)
 	assertAPITestStatus(t, response, http.StatusNotFound)
 
-	count, err := rdb.DBSize(ctx).Result()
-	if err != nil || count != 0 {
-		t.Errorf("無効な招待使用後のRedisキー数 = %d, want 0, err=%v", count, err)
+	for _, pattern := range []string{"whiteboard-invite:*", "whiteboard-session:*", "whiteboard-guest:*"} {
+		keys, err := rdb.Keys(ctx, pattern).Result()
+		if err != nil || len(keys) != 0 {
+			t.Errorf("無効な招待使用後にキー %q が作られた: keys=%v, err=%v", pattern, keys, err)
+		}
+	}
+}
+
+// TestAPI招待使用レート制限 は短時間の過剰リクエストに429とRetry-Afterを返すことを確認する。
+func TestAPI招待使用レート制限(t *testing.T) {
+	server := setupAPITest(t)
+	for i := 0; i < inviteUseIPLimit; i++ {
+		resp := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/use",
+			`{"invite_token":"invalid-token"}`, nil)
+		assertAPITestStatus(t, resp, http.StatusNotFound)
+	}
+	limitResp := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/use",
+		`{"invite_token":"invalid-token"}`, nil)
+	assertAPITestStatus(t, limitResp, http.StatusTooManyRequests)
+	if limitResp.header.Get("Retry-After") == "" {
+		t.Error("429レスポンスにRetry-Afterヘッダーがない")
 	}
 }

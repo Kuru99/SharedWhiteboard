@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -322,6 +323,14 @@ func handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(resp)
 }
 
+func writeRateLimitError(w http.ResponseWriter, retryAfter int64) {
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	w.Header().Set("Retry-After", strconv.FormatInt(retryAfter, 10))
+	http.Error(w, "Too many requests", http.StatusTooManyRequests)
+}
+
 // handleJoinBoard は公開参加またはパスワード入室のSessionトークンを発行する。
 func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -343,7 +352,7 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	board, err := getBoard(req.BoardID)
+	board, rawBoard, err := getBoardWithRaw(req.BoardID)
 	if err != nil || board == nil {
 		http.Error(w, "Board not found", http.StatusNotFound)
 		return
@@ -356,20 +365,69 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 
 	role := RoleEditor
 	if board.Visibility == VisibilityPrivate {
-		if req.Password == "" {
+		clientIP := extractClientIP(r)
+		ipKey := rateLimitIPBoardPasswordKey(clientIP, board.ID)
+		boardKey := rateLimitBoardPasswordKey(board.ID)
+
+		ipExceeded, ipRetry, err := checkRateLimitExceeded(ipKey, joinPasswordIPBoardLimit)
+		if err != nil {
+			log.Printf("Failed to check IP/board password rate limit: %v", err)
+			http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		boardExceeded, boardRetry, err := checkRateLimitExceeded(boardKey, joinPasswordBoardLimit)
+		if err != nil {
+			log.Printf("Failed to check board password rate limit: %v", err)
+			http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if ipExceeded || boardExceeded {
+			retryAfter := ipRetry
+			if boardExceeded && boardRetry > retryAfter {
+				retryAfter = boardRetry
+			}
+			writeRateLimitError(w, retryAfter)
+			return
+		}
+
+		recordPasswordFailure := func() {
+			ipAllowed, ipRetryAfter, ipErr := consumeRateLimit(ipKey, joinPasswordIPBoardLimit, joinPasswordIPBoardWindow)
+			if ipErr != nil {
+				log.Printf("Failed to update IP/board password rate limit: %v", ipErr)
+				http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			boardAllowed, boardRetryAfter, boardErr := consumeRateLimit(boardKey, joinPasswordBoardLimit, joinPasswordBoardWindow)
+			if boardErr != nil {
+				log.Printf("Failed to update board password rate limit: %v", boardErr)
+				http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if !ipAllowed || !boardAllowed {
+				retryAfter := ipRetryAfter
+				if !boardAllowed && boardRetryAfter > retryAfter {
+					retryAfter = boardRetryAfter
+				}
+				writeRateLimitError(w, retryAfter)
+				return
+			}
 			http.Error(w, "Invalid password", http.StatusUnauthorized)
+		}
+
+		if req.Password == "" {
+			recordPasswordFailure()
 			return
 		}
 
 		matchedRole, ok, needsMigration := verifyBoardPassword(board, req.Password)
 		if !ok {
-			http.Error(w, "Invalid password", http.StatusUnauthorized)
+			recordPasswordFailure()
 			return
 		}
 		role = matchedRole
 
 		if needsMigration {
-			if err := migrateLegacyBoardPasswords(board); err != nil {
+			if err := migrateLegacyBoardPasswords(board, rawBoard); err != nil {
 				log.Printf("Failed to migrate legacy board passwords for board %s: %v", board.ID, err)
 			}
 		}
@@ -478,6 +536,18 @@ func handleUseInvite(w http.ResponseWriter, r *http.Request) {
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return
+	}
+
+	inviteRateKey := rateLimitInviteIPKey(extractClientIP(r))
+	allowed, retryAfter, err := consumeRateLimit(inviteRateKey, inviteUseIPLimit, inviteUseIPWindow)
+	if err != nil {
+		log.Printf("Failed to update invite use rate limit: %v", err)
+		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !allowed {
+		writeRateLimitError(w, retryAfter)
 		return
 	}
 

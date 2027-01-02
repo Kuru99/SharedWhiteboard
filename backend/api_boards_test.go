@@ -676,3 +676,97 @@ func TestAPI作成者によるボード削除(t *testing.T) {
 		}
 	})
 }
+
+// TestAPIGuestTokenTTLAndRateLimit はGuest TokenのTTL設定・更新とパスワード失敗レート制限を確認する。
+func TestAPIGuestTokenTTLAndRateLimit(t *testing.T) {
+	t.Run("GuestTokenのTTL設定と正当な再利用時のみ延長", func(t *testing.T) {
+		server := setupAPITest(t)
+		board := Board{ID: "ttl-public", Title: "TTL", Visibility: VisibilityPublic, OwnerID: "owner-a"}
+		seedAPITestBoard(t, board)
+
+		resp := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
+			fmt.Sprintf(`{"board_id":%q}`, board.ID), nil)
+		assertAPITestStatus(t, resp, http.StatusOK)
+		var joined struct {
+			GuestID    string `json:"guest_id"`
+			GuestToken string `json:"guest_token"`
+		}
+		decodeAPITestJSON(t, resp.body, &joined)
+
+		key := fmt.Sprintf(guestTokenKey, joined.GuestID)
+		ttl, err := rdb.TTL(ctx, key).Result()
+		if err != nil || ttl <= 0 || ttl > guestTokenTTL {
+			t.Fatalf("新規発行GuestTokenのTTL = %v, want (0, %v], err=%v", ttl, guestTokenTTL, err)
+		}
+
+		// TTLを短くしてから不正トークンを送っても延長されない
+		if err := rdb.Expire(ctx, key, 10*time.Minute).Err(); err != nil {
+			t.Fatalf("TTL短縮に失敗: %v", err)
+		}
+		badResp := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
+			fmt.Sprintf(`{"board_id":%q,"guest_id":%q,"guest_token":"wrong"}`, board.ID, joined.GuestID), nil)
+		assertAPITestStatus(t, badResp, http.StatusUnauthorized)
+		afterBadTTL, err := rdb.TTL(ctx, key).Result()
+		if err != nil || afterBadTTL > 11*time.Minute {
+			t.Errorf("不正トークン送信後にTTLが延長された: %v, err=%v", afterBadTTL, err)
+		}
+
+		// 正当なトークン送信時はTTLが延長される
+		goodResp := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
+			fmt.Sprintf(`{"board_id":%q,"guest_id":%q,"guest_token":%q}`, board.ID, joined.GuestID, joined.GuestToken), nil)
+		assertAPITestStatus(t, goodResp, http.StatusOK)
+		afterGoodTTL, err := rdb.TTL(ctx, key).Result()
+		if err != nil || afterGoodTTL <= time.Hour {
+			t.Errorf("正当トークン送信後にTTLが延長されていない: %v, err=%v", afterGoodTTL, err)
+		}
+	})
+
+	t.Run("プライベートパスワード連続失敗で429とRetry-Afterを返す", func(t *testing.T) {
+		server := setupAPITest(t)
+		editHash, err := hashPassword("correct-pass")
+		if err != nil {
+			t.Fatalf("ハッシュ生成に失敗: %v", err)
+		}
+		board := Board{ID: "rl-private", Title: "RL", Visibility: VisibilityPrivate, OwnerID: "owner-a", EditPasswordHash: editHash}
+		seedAPITestBoard(t, board)
+
+		for i := 1; i < joinPasswordIPBoardLimit; i++ {
+			resp := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
+				fmt.Sprintf(`{"board_id":%q,"password":"wrong"}`, board.ID), nil)
+			assertAPITestStatus(t, resp, http.StatusUnauthorized)
+		}
+		limitResp := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
+			fmt.Sprintf(`{"board_id":%q,"password":"wrong"}`, board.ID), nil)
+		assertAPITestStatus(t, limitResp, http.StatusTooManyRequests)
+		if limitResp.header.Get("Retry-After") == "" {
+			t.Error("429レスポンスにRetry-Afterヘッダーがない")
+		}
+	})
+
+	t.Run("パスワード移行CASは削除済みボードを復活させない", func(t *testing.T) {
+		setupAPITest(t)
+		legacy := Board{
+			ID:           "cas-deleted-board",
+			Title:        "旧ボード",
+			Visibility:   VisibilityPrivate,
+			EditPassword: "legacy-edit",
+			ViewPassword: "legacy-view",
+			OwnerID:      "owner-a",
+		}
+		seedAPITestBoard(t, legacy)
+		board, raw, err := getBoardWithRaw(legacy.ID)
+		if err != nil || board == nil {
+			t.Fatalf("getBoardWithRaw failed: board=%v err=%v", board, err)
+		}
+		if err := rdb.Del(ctx, fmt.Sprintf(boardMetaKey, legacy.ID)).Err(); err != nil {
+			t.Fatalf("削除に失敗: %v", err)
+		}
+		if err := migrateLegacyBoardPasswords(board, raw); err != nil {
+			t.Fatalf("削除済みボード移行で予期しないエラー: %v", err)
+		}
+		exists, err := rdb.Exists(ctx, fmt.Sprintf(boardMetaKey, legacy.ID)).Result()
+		if err != nil || exists != 0 {
+			t.Errorf("削除済みボードが移行処理で復活した: exists=%d err=%v", exists, err)
+		}
+	})
+}

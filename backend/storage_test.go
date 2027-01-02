@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"net/http"
 	"regexp"
 	"strings"
 	"testing"
@@ -270,4 +271,29 @@ func TestVerifyBoardPassword(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestExtractClientIP はTRUST_PROXYの設定に応じてX-Forwarded-Forの信頼可否が切り替わることを確認する。
+func TestExtractClientIP(t *testing.T) {
+	t.Run("TRUST_PROXY未設定ではX-Forwarded-Forを信頼しない", func(t *testing.T) {
+		t.Setenv("TRUST_PROXY", "")
+		req, _ := http.NewRequest(http.MethodPost, "/api/boards/join", nil)
+		req.RemoteAddr = "192.0.2.10:12345"
+		req.Header.Set("X-Forwarded-For", "203.0.113.50")
+
+		if got := extractClientIP(req); got != "192.0.2.10" {
+			t.Errorf("extractClientIP() = %q, want %q", got, "192.0.2.10")
+		}
+	})
+
+	t.Run("TRUST_PROXY=trueでは先頭の有効なIPを採用する", func(t *testing.T) {
+		t.Setenv("TRUST_PROXY", "true")
+		req, _ := http.NewRequest(http.MethodPost, "/api/boards/join", nil)
+		req.RemoteAddr = "10.0.0.1:12345"
+		req.Header.Set("X-Forwarded-For", "invalid, 203.0.113.50, 198.51.100.7")
+
+		if got := extractClientIP(req); got != "203.0.113.50" {
+			t.Errorf("extractClientIP() = %q, want %q", got, "203.0.113.50")
+		}
+	})
 }

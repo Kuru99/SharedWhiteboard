@@ -34,6 +34,8 @@ var (
 	boardInvitesKey              = "whiteboard-invites:%s"  // ボードに紐づく招待トークン（%sはboardId）
 	ownerTokenKey                = "whiteboard-owner:%s"    // 作成者トークンのハッシュ（%sはboardId）
 	guestTokenKey                = "whiteboard-guest:%s"    // ゲストトークンのハッシュ（%sはguestId）
+	guestTokenTTL                = 90 * 24 * time.Hour      // Guest Tokenの有効期限（認証成功時に延長）
+	rateLimitKeyPrefix           = "whiteboard-ratelimit:"  // 入室APIレート制限キーの接頭辞
 	channelName                  = "whiteboard-draw"
 	boardDeletedChannelName      = "whiteboard-board-deleted"
 )

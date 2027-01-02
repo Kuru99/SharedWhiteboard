@@ -11,8 +11,9 @@ import type { ConnectionStatus } from './types/whiteboard'
 import {
   type BoardVisibility,
   getOrCreateGuestId,
-  getGuestToken,
+  getStoredGuestIdentity,
   setGuestIdentity,
+  withGuestIdentityLock,
   getAccessToken,
   setAccessToken,
   getBoardAuthHeaders,
@@ -173,22 +174,30 @@ function WhiteboardApp() {
     ;(async () => {
       try {
         const apiHost = getApiHost()
-        const guestToken = getGuestToken()
-        const payload: { invite_token: string; guest_id: string; guest_token?: string } = {
-          invite_token: pendingInviteToken,
-          guest_id: guestId,
-        }
-        if (guestToken) {
-          payload.guest_token = guestToken
-        }
-        const res = await fetch(`${apiHost}/api/boards/invite/use`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        })
-        if (res.ok) {
+        const result = await withGuestIdentityLock(async () => {
+          const stored = getStoredGuestIdentity()
+          const effectiveGuestId = stored.guestId || guestId
+          const payload: { invite_token: string; guest_id: string; guest_token?: string } = {
+            invite_token: pendingInviteToken,
+            guest_id: effectiveGuestId,
+          }
+          if (stored.guestToken) {
+            payload.guest_token = stored.guestToken
+          }
+          const res = await fetch(`${apiHost}/api/boards/invite/use`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+          if (!res.ok) {
+            return { ok: false as const }
+          }
           const data = await res.json()
           setGuestIdentity(data.guest_id, data.guest_token)
+          return { ok: true as const, data }
+        })
+        if (result.ok) {
+          const { data } = result
           if (typeof data.guest_id === 'string' && data.guest_id) {
             setGuestId(data.guest_id)
           }

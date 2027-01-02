@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   getApiHost,
-  getGuestToken,
   getOwnerTokens,
+  getStoredGuestIdentity,
   setGuestIdentity,
+  withGuestIdentityLock,
 } from '../utils/appSession';
 
 export interface Board {
@@ -130,29 +131,38 @@ export const useBoardSelector = ({
     setFeedback(null);
     try {
       const apiHost = getApiHost();
-      const guestToken = getGuestToken();
-      const createPayload: {
-        title: string;
-        visibility: 'public' | 'private';
-        owner_id: string;
-        guest_token?: string;
-      } = {
-        title: newBoardTitle,
-        visibility: newBoardVisibility,
-        owner_id: guestId,
-      };
-      if (guestToken) {
-        createPayload.guest_token = guestToken;
-      }
-      const response = await fetch(`${apiHost}/api/boards/create`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(createPayload),
-      });
-
-      if (response.ok) {
+      const result = await withGuestIdentityLock(async () => {
+        const stored = getStoredGuestIdentity();
+        const effectiveGuestId = stored.guestId || guestId;
+        const createPayload: {
+          title: string;
+          visibility: 'public' | 'private';
+          owner_id: string;
+          guest_token?: string;
+        } = {
+          title: newBoardTitle,
+          visibility: newBoardVisibility,
+          owner_id: effectiveGuestId,
+        };
+        if (stored.guestToken) {
+          createPayload.guest_token = stored.guestToken;
+        }
+        const response = await fetch(`${apiHost}/api/boards/create`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(createPayload),
+        });
+        if (!response.ok) {
+          const errorText = await response.text();
+          return { ok: false as const, status: response.status, errorText };
+        }
         const data = await response.json();
         setGuestIdentity(data.guest_id, data.guest_token);
+        return { ok: true as const, data };
+      });
+
+      if (result.ok) {
+        const { data } = result;
         if (typeof data.guest_id === 'string' && data.guest_id) {
           onGuestIdUpdate?.(data.guest_id);
         }
@@ -186,8 +196,7 @@ export const useBoardSelector = ({
           onBoardSelect(newBoard.id, newBoard.visibility, newBoard.title);
         }
       } else {
-        const errorText = await response.text();
-        console.error('Create board failed:', response.status, errorText);
+        console.error('Create board failed:', result.status, result.errorText);
         setFeedback({
           type: 'error',
           message: 'ボードを作成できませんでした。時間をおいてもう一度お試しください。',

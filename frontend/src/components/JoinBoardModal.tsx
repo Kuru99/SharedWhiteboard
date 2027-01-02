@@ -1,5 +1,10 @@
 import React, { useState } from 'react';
-import { getApiHost, getGuestToken, setGuestIdentity } from '../utils/appSession';
+import {
+  getApiHost,
+  getStoredGuestIdentity,
+  setGuestIdentity,
+  withGuestIdentityLock,
+} from '../utils/appSession';
 import { Button, Input, LockIcon, Modal } from './ui';
 import './JoinBoardModal.css';
 
@@ -32,34 +37,44 @@ const JoinBoardModal: React.FC<JoinBoardModalProps> = ({
     setError('');
     try {
       const apiHost = getApiHost();
-      const guestToken = getGuestToken();
-      const payload: {
-        board_id: string;
-        password: string;
-        guest_id: string;
-        guest_token?: string;
-      } = {
-        board_id: board.id,
-        password: password.trim(),
-        guest_id: guestId,
-      };
-      if (guestToken) {
-        payload.guest_token = guestToken;
-      }
-      const res = await fetch(`${apiHost}/api/boards/join`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (res.ok) {
+      const result = await withGuestIdentityLock(async () => {
+        const stored = getStoredGuestIdentity();
+        const effectiveGuestId = stored.guestId || guestId;
+        const payload: {
+          board_id: string;
+          password: string;
+          guest_id: string;
+          guest_token?: string;
+        } = {
+          board_id: board.id,
+          password: password.trim(),
+          guest_id: effectiveGuestId,
+        };
+        if (stored.guestToken) {
+          payload.guest_token = stored.guestToken;
+        }
+        const res = await fetch(`${apiHost}/api/boards/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          return { ok: false as const, status: res.status };
+        }
         const data = await res.json();
         setGuestIdentity(data.guest_id, data.guest_token);
+        return { ok: true as const, data };
+      });
+      if (result.ok) {
+        const { data } = result;
         if (typeof data.guest_id === 'string' && data.guest_id) {
           onGuestIdUpdate?.(data.guest_id);
         }
         onSuccess(board.id, data.access_token, data.role);
-      } else if (res.status === 401) {
+      } else if (result.status === 401) {
         setError('パスワードが違います。');
+      } else if (result.status === 429) {
+        setError('試行回数が上限に達しました。しばらくしてからもう一度お試しください。');
       } else {
         setError('入室に失敗しました。もう一度お試しください。');
       }

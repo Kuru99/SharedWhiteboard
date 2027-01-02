@@ -12,6 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
+	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -338,24 +341,30 @@ func generatePassword() (string, error) {
 	return string(result), nil
 }
 
-// getBoard はRedisからボードを取得する
-func getBoard(boardId string) (*Board, error) {
+// getBoardWithRaw はRedisからボードと生のJSON文字列を取得する。
+func getBoardWithRaw(boardId string) (*Board, string, error) {
 	metaKey := fmt.Sprintf(boardMetaKey, boardId)
 	boardData, err := rdb.Get(ctx, metaKey).Result()
 	if err == redis.Nil {
-		return nil, nil
+		return nil, "", nil
 	} else if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var board Board
 	if err := json.Unmarshal([]byte(boardData), &board); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// 既存ボードのvisibilityデフォルト対応（マイグレーション）
 	if board.Visibility == "" {
 		board.Visibility = VisibilityPublic
 	}
-	return &board, nil
+	return &board, boardData, nil
+}
+
+// getBoard はRedisからボードを取得する
+func getBoard(boardId string) (*Board, error) {
+	board, _, err := getBoardWithRaw(boardId)
+	return board, err
 }
 
 // resolveSession はボードに紐づく有効なSessionを取得する。
@@ -656,9 +665,24 @@ func verifyBoardPassword(board *Board, password string) (Role, bool, bool) {
 	return "", false, false
 }
 
-// migrateLegacyBoardPasswords は既存の平文パスワードをハッシュ化してRedis上のメタデータを更新する。
-func migrateLegacyBoardPasswords(board *Board) error {
-	if board == nil {
+// migrateLegacyBoardPasswordsScript は現在のRedis上のボードJSONが移行前と一致する場合のみ原子的に更新する。
+// 削除済み（キー不在）の場合は0を返し、再作成しない。競合で変更済みの場合は2を返す。
+const migrateLegacyBoardPasswordsScript = `
+local current = redis.call('GET', KEYS[1])
+if not current then
+	return 0
+end
+if current ~= ARGV[1] then
+	return 2
+end
+redis.call('SET', KEYS[1], ARGV[2])
+return 1
+`
+
+// migrateLegacyBoardPasswords は既存の平文パスワードをハッシュ化し、
+// Redis上の現在のメタデータがexpectedRawと一致する場合のみ原子的に更新する。
+func migrateLegacyBoardPasswords(board *Board, expectedRaw string) error {
+	if board == nil || expectedRaw == "" {
 		return nil
 	}
 	updated := *board
@@ -699,7 +723,13 @@ func migrateLegacyBoardPasswords(board *Board) error {
 		return err
 	}
 	metaKey := fmt.Sprintf(boardMetaKey, updated.ID)
-	return rdb.Set(ctx, metaKey, data, 0).Err()
+	result, err := rdb.Eval(ctx, migrateLegacyBoardPasswordsScript, []string{metaKey}, expectedRaw, string(data)).Int64()
+	if err != nil {
+		return err
+	}
+	// 0: 削除済み（復活させない）、2: 並行更新あり（上書きしない）はいずれも正常終了として扱う
+	_ = result
+	return nil
 }
 
 // hashToken は高エントロピーなランダムトークン（Owner Token / Guest Token）のSHA-256ハッシュを計算する。
@@ -734,17 +764,32 @@ func verifyOwnerToken(boardId, token string) bool {
 	return subtle.ConstantTimeCompare([]byte(storedHash), []byte(hashOwnerToken(token))) == 1
 }
 
+// refreshGuestTokenTTLScript は保存済みハッシュが一致する場合のみGuest TokenのTTLを延長する。
+const refreshGuestTokenTTLScript = `
+local stored = redis.call('GET', KEYS[1])
+if stored and stored == ARGV[1] then
+	redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+	return 1
+end
+return 0
+`
+
 // resolveOrIssueGuestIdentity はサーバー側で検証済みのGuestIDを返す。
-// 登録済みのGuestIDに対して正しいguest_tokenが提示されない場合は拒否する。
-// 未登録または未指定の場合はクライアント指定値を使わず、新しいGuestIDとguest_tokenを発行する。
+// 登録済みのGuestIDに対して正しいguest_tokenが提示されない場合は拒否し、TTLは延長しない。
+// 正しいguest_tokenが提示された場合はTTLを延長する。
+// 未登録・期限切れまたは未指定の場合はクライアント指定値を使わず、新しいGuestIDとguest_tokenを発行する。
 func resolveOrIssueGuestIdentity(requestedGuestID, requestedGuestToken string) (string, string, error) {
 	trimmedID := strings.TrimSpace(requestedGuestID)
 	if trimmedID != "" {
 		key := fmt.Sprintf(guestTokenKey, trimmedID)
 		storedHash, err := rdb.Get(ctx, key).Result()
 		if err == nil {
+			providedHash := hashToken(requestedGuestToken)
 			if requestedGuestToken != "" &&
-				subtle.ConstantTimeCompare([]byte(storedHash), []byte(hashToken(requestedGuestToken))) == 1 {
+				subtle.ConstantTimeCompare([]byte(storedHash), []byte(providedHash)) == 1 {
+				if _, expErr := rdb.Eval(ctx, refreshGuestTokenTTLScript, []string{key}, providedHash, int64(guestTokenTTL.Seconds())).Result(); expErr != nil {
+					return "", "", expErr
+				}
 				return trimmedID, "", nil
 			}
 			return "", "", errGuestIdentityForbidden
@@ -759,7 +804,7 @@ func resolveOrIssueGuestIdentity(requestedGuestID, requestedGuestToken string) (
 		return "", "", err
 	}
 	key := fmt.Sprintf(guestTokenKey, newGuestID)
-	ok, err := rdb.SetNX(ctx, key, hashToken(newGuestToken), 0).Result()
+	ok, err := rdb.SetNX(ctx, key, hashToken(newGuestToken), guestTokenTTL).Result()
 	if err != nil {
 		return "", "", err
 	}
@@ -767,4 +812,124 @@ func resolveOrIssueGuestIdentity(requestedGuestID, requestedGuestToken string) (
 		return "", "", errTokenConflict
 	}
 	return newGuestID, newGuestToken, nil
+}
+
+const (
+	// プライベートボードのパスワード認証失敗制限（同一IP×ボード）
+	joinPasswordIPBoardLimit  = 10
+	joinPasswordIPBoardWindow = 5 * time.Minute
+
+	// プライベートボードのパスワード認証失敗制限（ボード全体）
+	joinPasswordBoardLimit  = 60
+	joinPasswordBoardWindow = 5 * time.Minute
+
+	// 招待トークン使用APIの試行制限（同一IP）
+	inviteUseIPLimit  = 30
+	inviteUseIPWindow = 1 * time.Minute
+)
+
+// incrementRateLimitScript は固定ウィンドウ方式でレート制限カウンタを原子的に更新する。
+// 戻り値: {allowed (1=許可, 0=超過), ttlSeconds}
+const incrementRateLimitScript = `
+local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+	redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+local ttl = redis.call('TTL', KEYS[1])
+if ttl < 0 then
+	redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+	ttl = tonumber(ARGV[2])
+end
+local limit = tonumber(ARGV[1])
+if current > limit then
+	return {0, ttl}
+end
+return {1, ttl}
+`
+
+// checkRateLimitExceeded はカウンタを増やさずに既に上限へ達しているか確認する。
+// Redis障害時はエラーを返し、呼び出し元はフェイルクローズ（503）で拒否する。
+func checkRateLimitExceeded(key string, limit int64) (bool, int64, error) {
+	raw, err := rdb.Get(ctx, key).Result()
+	if err == redis.Nil {
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	count, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return false, 0, err
+	}
+	if count < limit {
+		return false, 0, nil
+	}
+	ttl, err := rdb.TTL(ctx, key).Result()
+	if err != nil {
+		return false, 0, err
+	}
+	retryAfter := int64(ttl.Seconds())
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	return true, retryAfter, nil
+}
+
+// consumeRateLimit はカウンタを原子的に+1し、上限超過の有無とRetry-After秒数を返す。
+func consumeRateLimit(key string, limit int64, window time.Duration) (bool, int64, error) {
+	res, err := rdb.Eval(ctx, incrementRateLimitScript, []string{key}, limit, int64(window.Seconds())).Slice()
+	if err != nil {
+		return false, 0, err
+	}
+	if len(res) != 2 {
+		return false, 0, fmt.Errorf("unexpected rate limit script result: %v", res)
+	}
+	allowed, ok1 := res[0].(int64)
+	ttlSec, ok2 := res[1].(int64)
+	if !ok1 || !ok2 {
+		return false, 0, fmt.Errorf("unexpected rate limit script types: %v", res)
+	}
+	if ttlSec < 1 {
+		ttlSec = 1
+	}
+	return allowed == 1, ttlSec, nil
+}
+
+// extractClientIP はクライアントIPを取得する。
+// X-Forwarded-For は TRUST_PROXY=true が明示的に設定された場合のみ先頭の有効なIPを採用し、
+// それ以外では RemoteAddr を使用する（無条件にヘッダーを信用しない）。
+func extractClientIP(r *http.Request) string {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_PROXY")), "true") {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			for _, part := range strings.Split(xff, ",") {
+				candidate := strings.TrimSpace(part)
+				if ip := net.ParseIP(candidate); ip != nil {
+					return ip.String()
+				}
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			return ip.String()
+		}
+		return host
+	}
+	if ip := net.ParseIP(strings.TrimSpace(r.RemoteAddr)); ip != nil {
+		return ip.String()
+	}
+	return "unknown"
+}
+
+func rateLimitIPBoardPasswordKey(ip, boardID string) string {
+	return rateLimitKeyPrefix + "join-pw:ip:" + hashToken(ip) + ":board:" + boardID
+}
+
+func rateLimitBoardPasswordKey(boardID string) string {
+	return rateLimitKeyPrefix + "join-pw:board:" + boardID
+}
+
+func rateLimitInviteIPKey(ip string) string {
+	return rateLimitKeyPrefix + "invite:ip:" + hashToken(ip)
 }
