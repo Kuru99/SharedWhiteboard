@@ -48,7 +48,7 @@ export function acquireInertBackground(activeElement: HTMLElement): () => void {
   let current: HTMLElement | null = activeElement
 
   while (current && current !== document.body) {
-    const parent = current.parentElement
+    const parent: HTMLElement | null = current.parentElement
     if (!parent) break
 
     for (const child of Array.from(parent.children)) {
