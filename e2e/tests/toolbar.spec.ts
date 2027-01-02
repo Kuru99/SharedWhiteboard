@@ -41,12 +41,21 @@ async function expectToolbarBottomCentered(page: import('@playwright/test').Page
   expect(metrics.bottomGap).toBeLessThan(80);
 }
 
+async function ensureMoreMenuOpen(page: import('@playwright/test').Page): Promise<void> {
+  const trigger = page.locator('.more-menu-toggle');
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
+    await trigger.click();
+  }
+  await expect(page.locator('#toolbar-more-menu')).toBeVisible();
+}
+
 test('keeps toolbar visibility and movement lock controls usable', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await createPublicBoard(page, `E2E toolbar visibility ${Date.now()}`);
 
   await expect(page.locator('.toolbar')).toBeVisible();
   await expectToolbarBottomCentered(page);
+  await ensureMoreMenuOpen(page);
   await page.getByRole('button', { name: 'ツールバーを非表示' }).click();
   await expect(page.locator('.toolbar')).toBeHidden();
 
@@ -61,6 +70,7 @@ test('keeps toolbar visibility and movement lock controls usable', async ({ page
   await restoreButton.click();
   await expect(page.locator('.toolbar')).toBeVisible();
 
+  await ensureMoreMenuOpen(page);
   const lockButton = page.getByRole('button', { name: 'ツールバーの移動をロック' });
   await expect(lockButton).toHaveAttribute('aria-pressed', 'false');
   await lockButton.click();
@@ -102,31 +112,32 @@ test('opens and closes drawing settings without losing selections', async ({ pag
 
   await settingsToggle.click();
   await expect(settingsPanel).toBeVisible();
+  await ensureMoreMenuOpen(page);
   await page.getByRole('button', { name: 'ツールバーを拡大' }).click();
   await expect(page.locator('.scale-value')).toHaveText('110%');
+  await ensureMoreMenuOpen(page);
   await page.getByRole('button', { name: 'ツールバーを縮小' }).click();
   await expect(page.locator('.scale-value')).toHaveText('100%');
   expect(await page.locator('.toolbar').evaluate((element) => element.getBoundingClientRect().height)).toBe(mainToolbarHeight);
 });
 
-test('keeps the main toolbar in one row and allows mobile horizontal scrolling', async ({ page }) => {
+test('keeps the main toolbar in one row without horizontal scrolling on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   await createPublicBoard(page, `E2E toolbar row ${Date.now()}`);
 
   await expectToolbarBottomCentered(page);
+  await expectToolbarWithinViewport(page);
   const rowMetrics = await page.locator('.toolbar-primary').evaluate((element) => ({
     clientWidth: element.clientWidth,
     scrollWidth: element.scrollWidth,
     clientHeight: element.clientHeight,
     scrollHeight: element.scrollHeight,
-    overflowX: getComputedStyle(element).overflowX,
     childCenterYs: Array.from(element.children).map((child) => {
       const rect = child.getBoundingClientRect();
       return rect.top + rect.height / 2;
     }),
   }));
-  expect(rowMetrics.overflowX).toBe('auto');
-  expect(rowMetrics.scrollWidth).toBeGreaterThan(rowMetrics.clientWidth);
+  expect(rowMetrics.scrollWidth).toBeLessThanOrEqual(rowMetrics.clientWidth + 1);
   expect(rowMetrics.scrollHeight).toBe(rowMetrics.clientHeight);
   const centerYRange = Math.max(...rowMetrics.childCenterYs) - Math.min(...rowMetrics.childCenterYs);
   expect(centerYRange).toBeLessThanOrEqual(2);
@@ -148,6 +159,7 @@ test('starts with settings closed on mobile and keeps the toolbar inside the vie
   expect(toolbarStyle.position).toBe('fixed');
   expect(Number.parseFloat(toolbarStyle.bottom)).toBeGreaterThan(0);
 
+  await ensureMoreMenuOpen(page);
   const lockButton = page.getByRole('button', { name: 'ツールバーの移動をロック' });
   await lockButton.click();
   const toolbarBox = await page.locator('.toolbar').boundingBox();
@@ -181,6 +193,7 @@ test('keeps the existing drawing tools and actions available', async ({ page }) 
   }
 
   await expect(page.getByRole('button', { name: '元に戻す' })).toBeEnabled();
+  await ensureMoreMenuOpen(page);
   await expect(page.getByRole('button', { name: '全消去' })).toBeEnabled();
 
   await page.getByRole('button', { name: 'ペン' }).click();

@@ -111,6 +111,11 @@ test.describe('Canvas Pointer Events', () => {
       await panWithMouse(page, operation.button, operation.useAlt);
       expect(before).not.toBeNull();
       await expect.poll(async () => (await canvasPixelBounds(page))?.minX).not.toBe(before?.minX);
+      const moreMenuTrigger = page.locator('.more-menu-toggle');
+      if ((await moreMenuTrigger.getAttribute('aria-expanded')) !== 'true') {
+        await moreMenuTrigger.click();
+      }
+      await expect(page.locator('#toolbar-more-menu')).toBeVisible();
       await page.getByRole('button', { name: 'キャンバス位置をリセット' }).click();
       await expect.poll(async () => (await canvasPixelBounds(page))?.minX).toBe(before?.minX);
     }

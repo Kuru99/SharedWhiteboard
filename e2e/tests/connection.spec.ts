@@ -85,6 +85,14 @@ async function eraseExistingLine(page: import('@playwright/test').Page): Promise
   await page.mouse.up();
 }
 
+async function ensureMoreMenuOpen(page: import('@playwright/test').Page): Promise<void> {
+  const trigger = page.locator('.more-menu-toggle');
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
+    await trigger.click();
+  }
+  await expect(page.locator('#toolbar-more-menu')).toBeVisible();
+}
+
 test('blocks edits while disconnected and syncing, then resumes after server sync', async ({ browser, page }) => {
   const proxy = installWebSocketProxy(page.context());
   const boardId = await createPublicBoard(page, `E2E connection ${Date.now()}`);
@@ -116,6 +124,7 @@ test('blocks edits while disconnected and syncing, then resumes after server syn
     clearDialogCount += 1;
     await dialog.dismiss();
   });
+  await ensureMoreMenuOpen(page);
   await page.locator('button[title="全消去"]').evaluate((button) => {
     button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
@@ -164,6 +173,7 @@ test('blocks edits while disconnected and syncing, then resumes after server syn
     await drawLine(page);
     await eraseExistingLine(page);
     await page.keyboard.press('Control+z');
+    await ensureMoreMenuOpen(page);
     await page.locator('button[title="全消去"]').evaluate((button) => {
       button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
