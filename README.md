@@ -7,7 +7,7 @@
 - **公開サイト:** https://kuru99.github.io/SharedWhiteboard/
 - **リポジトリ:** https://github.com/Kuru99/SharedWhiteboard
 
-> **稼働について:** 公開環境はRenderの無料プランを利用しています．無料枠の制限やインスタンスの起動状態などにより，アクセスやボード作成に時間がかかったり，利用できなくなったりする場合があります．
+> **稼働について:** 公開環境はRenderの無料プランを利用しています．無料枠の制限やインスタンスの起動状態などにより，アクセスやボード作成に時間がかかったり，利用できなくなったりする場合があります．また，無料版のRedis（Key Value）はデータが永続化されないため，再起動すると保存されているデータがすべて失われます．作成したボードや描画内容も復元できません．
 
 ---
 
@@ -331,11 +331,13 @@ cd frontend
 npm install
 ```
 
-`frontend/.env.local`（または `.env`）に接続先として `VITE_API_BASE_URL=http://localhost:8000` と `VITE_WS_BASE_URL=ws://localhost:8000` を設定してから起動します．
+接続先を変更する場合は，`frontend/.env.local` に `VITE_API_BASE_URL` と `VITE_WS_BASE_URL` を設定します（例: `VITE_API_BASE_URL=http://localhost:8000`，`VITE_WS_BASE_URL=ws://localhost:8000`）．未設定時は，表示中のページと同じホスト名の8000番ポートを接続先として使用します．
 
 ```bash
 npm run dev
 ```
+
+起動後，http://localhost:5173/SharedWhiteboard/ を開きます．
 
 > **ローカル開発時の注意:** WebSocketサーバーは `ALLOWED_ORIGINS` が未設定の場合，`https://kuru99.github.io` のみを許可します．ローカル開発サーバーから接続する場合は，バックエンド起動時に `ALLOWED_ORIGINS=http://localhost:5173` のように許可するOriginを指定してください（カンマ区切りで複数指定可能，`*` は不可）．
 
@@ -395,7 +397,7 @@ go test -tags="api integration" -race -count=1 -cover ./...
 
 ### E2Eテスト
 
-`.github/workflows/e2e-test.yml` でPlaywrightを用いたE2Eテストを実行する構成になっています．`e2e/tests/` には以下のテストファイルが含まれています（本節はテスト構成の説明であり，最新の実行結果を示すものではありません）．
+`.github/workflows/e2e-test.yml` でPlaywrightを用いたE2Eテストを実行する構成になっています．すべてのブランチへのPush，`main` を対象とするPull Request，手動実行（`workflow_dispatch`）で実行します．`e2e/tests/` には以下のテストファイルが含まれています（本節はテスト構成の説明であり，最新の実行結果を示すものではありません）．
 
 - `board.spec.ts` / `board-selector.spec.ts`: ボード作成・切替・削除確認などの操作
 - `drawing.spec.ts` / `pointer.spec.ts`: 描画操作およびポインター・パン操作
