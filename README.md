@@ -227,6 +227,7 @@ WebSocketの接続時にSession Tokenを検証します．主なメッセージ�
 │       ├── go-test.yml            # バックエンドテスト
 │       ├── e2e-test.yml           # Playwright E2Eテスト
 │       └── deploy-frontend.yml    # GitHub Pagesデプロイ
+├── .vscode/                       # VS Codeの推奨拡張機能・開発設定・デバッグ設定・起動タスク
 ├── backend/
 │   ├── main.go                    # サーバー起動・ルーティング・Redis接続
 │   ├── handlers.go                # ボード・招待関連API
@@ -240,21 +241,29 @@ WebSocketの接続時にSession Tokenを検証します．主なメッセージ�
 ├── frontend/
 │   ├── src/
 │   │   ├── components/            # ボード選択・描画・ヘッダー・ウェルカム画面・各種モーダル
-│   │   │   └── ui/                # 共通UI（Button / Input / Modal / Tooltip / HandDrawnIcons）
+│   │   │   └── ui/                # 共通UI（Button / IconButton / Input / Modal / Tooltip / HandDrawnIcons）
 │   │   ├── hooks/                 # 描画・通信・状態管理などのカスタムフック
 │   │   ├── styles/                # デザイントークン（tokens.css）・ボード選択スタイル
-│   │   ├── utils/                 # 描画・要素更新ロジックと単体テスト
+│   │   ├── types/                 # TypeScriptの型定義（whiteboard.ts）
+│   │   ├── utils/                 # セッション管理・描画・要素更新ロジックと単体テスト
+│   │   │   ├── appSession.ts      # GuestID・アクセストークン・公開ボード参加などのセッション処理
 │   │   │   ├── canvasRenderer.ts
 │   │   │   ├── canvasRenderer.test.ts
 │   │   │   ├── whiteboardElements.ts
 │   │   │   └── whiteboardElements.test.ts
 │   │   ├── admin/                 # 管理者ページ
-│   │   └── App.tsx
+│   │   ├── App.tsx                # メインアプリケーション画面
+│   │   ├── App.css                # アプリ全体のレイアウト・ヘッダー・サイドバー等のスタイル
+│   │   ├── index.css              # グローバルスタイル・デザイントークン読み込み
+│   │   ├── main.tsx               # エントリーポイント（?admin=1 で管理者ページを切替）
+│   │   └── vite-env.d.ts          # Viteクライアント用の型参照
 │   ├── .env.example
 │   ├── vitest.config.ts
 │   └── package.json
-├── e2e/                           # Playwright E2Eテスト（tests/*.spec.ts）
+├── e2e/                           # Playwright E2Eテスト（tests/*.spec.ts，README.md）
 ├── docker-compose.yml             # 開発用Redis・テスト用Redis
+├── go.work                        # Go Workspace設定
+├── go.work.sum                    # Go Workspaceのチェックサム
 ├── render.yaml                    # Renderデプロイ設定
 └── README.md
 ```
@@ -367,6 +376,8 @@ go test -tags="api integration" -race -count=1 -cover ./...
 - `modal.spec.ts`: 共通ModalおよびチュートリアルModalのフォーカストラップ・背景`inert`制御・Escapeキー・フォーカス復帰・削除処理中の二重送信防止
 
 実行結果はリポジトリの [Actions](https://github.com/Kuru99/SharedWhiteboard/actions) から確認できます．各PushやPull Requestに対応するWorkflowを開くと，テスト結果と実行ログを確認できます．
+
+ローカル環境での実行方法は [e2e/README.md](e2e/README.md) を参照してください。
 
 ## 環境変数
 
