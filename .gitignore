@@ -28,3 +28,6 @@ desktop.ini
 *.swp
 *.swo
 *~
+
+# PowerShell generated cache
+**/Microsoft/Windows/PowerShell/ModuleAnalysisCache
