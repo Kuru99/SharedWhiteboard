@@ -166,7 +166,7 @@ func TestAPI不正な公開範囲の作成と空パスワード参加拒否(t *t
 	})
 	joinResponse := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
 		fmt.Sprintf(`{"board_id":%q,"password":""}`, joinBoardID), nil)
-	assertAPITestStatus(t, joinResponse, http.StatusUnauthorized)
+	assertAPITestStatus(t, joinResponse, http.StatusBadRequest)
 	if count, err := rdb.SCard(ctx, allBoardsKey).Result(); err != nil || count != 1 {
 		t.Errorf("空パスワード参加確認用データ以外のボード数 = %d, want 1, err=%v", count, err)
 	}

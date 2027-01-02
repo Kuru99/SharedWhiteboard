@@ -287,6 +287,11 @@ func handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := createBoardAtomically(boardId, boardData, ownerToken, req.Visibility, accessToken, sessData); err != nil {
+		if issuedGuestToken != "" {
+			if delErr := rdb.Del(ctx, fmt.Sprintf(guestTokenKey, issuedGuestID)).Err(); delErr != nil {
+				log.Printf("Failed to rollback guest token for guest %s: %v", issuedGuestID, delErr)
+			}
+		}
 		log.Printf("Failed to create board atomically: %v", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
@@ -341,6 +346,11 @@ func handleJoinBoard(w http.ResponseWriter, r *http.Request) {
 	board, err := getBoard(req.BoardID)
 	if err != nil || board == nil {
 		http.Error(w, "Board not found", http.StatusNotFound)
+		return
+	}
+
+	if board.Visibility != VisibilityPublic && board.Visibility != VisibilityPrivate {
+		http.Error(w, "Invalid board visibility", http.StatusBadRequest)
 		return
 	}
 
