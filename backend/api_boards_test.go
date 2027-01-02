@@ -730,11 +730,13 @@ func TestAPIGuestTokenTTLAndRateLimit(t *testing.T) {
 		board := Board{ID: "rl-private", Title: "RL", Visibility: VisibilityPrivate, OwnerID: "owner-a", EditPasswordHash: editHash}
 		seedAPITestBoard(t, board)
 
-		for i := 1; i < joinPasswordIPBoardLimit; i++ {
+		// 上限（joinPasswordIPBoardLimit回）まではHTTP 401を返す
+		for i := 0; i < joinPasswordIPBoardLimit; i++ {
 			resp := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
 				fmt.Sprintf(`{"board_id":%q,"password":"wrong"}`, board.ID), nil)
 			assertAPITestStatus(t, resp, http.StatusUnauthorized)
 		}
+		// 上限超過（joinPasswordIPBoardLimit+1回目）でHTTP 429とRetry-Afterを返す
 		limitResp := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
 			fmt.Sprintf(`{"board_id":%q,"password":"wrong"}`, board.ID), nil)
 		assertAPITestStatus(t, limitResp, http.StatusTooManyRequests)
