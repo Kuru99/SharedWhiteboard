@@ -62,7 +62,7 @@ UI再設計では，**「洗練されているけれど，冷たくない．」*
 
 - **キャンバスを主役にする構成:** 描画領域は白背景と控えめな境界線に抑え，開閉式サイドバーと画面下部のコンパクトなアイコン中心ツールバーによって描画領域を確保しています．
 - **情報整理と誤操作防止:** ペン・消しゴム・テキスト・描画設定・Undo・その他メニューをメインツールバーに集約し，移動モード・サイズ変更・位置リセット・非表示・全消去はその他メニューにまとめています．ボード削除は確認モーダルを経由し，処理中はボタン無効化と二重送信防止を行います．
-- **一貫した通知とフィードバック:** ブラウザ標準の `alert()` や `window.confirm()` に代わり，アプリ内通知と共通モーダルで成功・エラー・確認を提示します．
+- **一貫した通知とフィードバック（部分移行）:** 招待リンク参加の成否や通信エラー，公開ボード接続準備失敗などの通知はアプリ内通知に，ボード削除確認（サイドバーおよび管理者ページ）は共通モーダルに移行しています．ただし，一部にはブラウザ標準ダイアログが残っています（`AppHeader.tsx` のURLコピー失敗時の `alert()`，`Whiteboard.tsx` のキャンバス全消去確認時の `window.confirm()`）．
 - **アクセシビリティ:** 状態や権限を色だけで区別せずテキスト・アイコンを併用し，`role="status"` / `role="alert"` による通知，モーダルのフォーカストラップ（`Tab` / `Shift+Tab`）・`Escape` 閉じ・フォーカス復帰，背景要素の `inert` 制御，IME変換中の誤送信防止に対応しています．
 - **モバイル・レスポンシブ配慮:** PC・タブレット・スマートフォン（縦画面・小型画面・横画面）で破綻しないレイアウトとし，セーフエリア考慮，タッチスクロール可能なポップオーバー，表示領域内にクランプされるテキスト入力オーバーレイを採用しています．
 
@@ -153,31 +153,58 @@ GoでHTTP APIとWebSocketサーバーを実装しています．ボードの作�
 
 ## 認証・権限管理
 
-本アプリケーションではアカウント登録を行わず，ブラウザごとのGuestIDとトークンを使って利用者・権限を管理します．
+本アプリケーションはアカウント登録・ユーザー認証基盤を持たず，ブラウザごとに発行されるGuestID・各種トークンを使って利用者識別と権限管理を行います．
 
-| トークン | 用途 | 保存・管理 |
+| 認証情報 | 用途 | 保存・管理 |
 |---|---|---|
-| GuestID | ブラウザ上の利用者識別 | フロントエンドのlocalStorage |
-| Owner Token | ボード作成者による削除権限の確認 | フロントエンドのlocalStorage．RedisにはSHA-256ハッシュを保存 |
-| Session Token | ボードへのアクセスとロールの確認 | Redisに保存．フロントエンドではsessionStorageを使用 |
-| Invite Token | 招待リンクから参加セッションを発行 | Redisに保存 |
+| GuestID / Guest Token | 利用者識別とUndo履歴の本人確認 | フロントエンドの `localStorage` に保存．RedisにはGuest TokenのSHA-256ハッシュを保存 |
+| Owner Token | ボード削除，自分のプライベートボード一覧取得，非公開ボード情報取得時の所有者検証 | フロントエンドの `localStorage` に保存．RedisにはSHA-256ハッシュを保存 |
+| Session Token | ボードへのアクセスとロール・GuestIDの確認 | Redisに30日間保存．フロントエンドでは `sessionStorage` を使用 |
+| Invite Token | 招待リンクから参加セッションを発行 | Redisに保存（TTLなし） |
+| パスワード（プライベートボード） | 編集用・閲覧用の入室認証 | 新規ボードはPBKDF2-HMAC-SHA256でハッシュ化してRedisに保存 |
 
 ### ロール
 
 - **Editor:** 描画・テキスト追加・Undo・全消去などの編集操作が可能です．
 - **Viewer:** ボードの閲覧が可能です．描画・テキスト追加・Undo・全消去のメッセージはサーバー側で拒否します．
 
+### GuestIDとGuest Token
+
+- GuestIDとGuest Tokenはフロントエンドの `localStorage` に保存し，再読み込み・再接続・別ボード参加時に再利用します．
+- Guest Tokenはサーバー側で32バイトの乱数から生成し，SHA-256ハッシュをRedis（`whiteboard-guest:{guestId}`）に保存します．
+- 登録済みのGuestIDを再利用する場合は，対応するGuest Tokenを定数時間比較で検証します．トークンが欠落または不一致の場合は `401 Unauthorized` で拒否します．
+- 未登録のGuestIDが指定された場合やGuestIDが未指定の場合は，クライアント指定値をそのまま採用せず，サーバー側で新しいGuestID（`guest-{uuid}`）とGuest Tokenを発行して返却します．
+- ボード作成時に新規発行したGuest Tokenは，ボード作成処理（`createBoardAtomically`）が失敗した場合にRedisから削除してロールバックします．
+
+### Owner Token
+
+- ボード作成時に発行され，フロントエンドの `localStorage` に保存されます．
+- Redis（`whiteboard-owner:{boardId}`）にはトークンそのものではなくSHA-256ハッシュを保存し，定数時間比較で検証します．
+- 通常のボード削除（`POST /api/boards/delete`），自分のプライベートボード一覧取得（`POST /api/boards/mine`），および非公開ボードの情報取得（`GET /api/boards/info` の `X-Owner-Token`）で検証に使用します．
+- 管理者向け操作は別途 `ADMIN_TOKEN`（`X-Admin-Token` ヘッダー）によって保護しています．
+
 ### セッション
 
-Session TokenにはボードID，ロール，GuestIDを紐付け，Redisに30日間保存します．WebSocket接続時にはサーバー側でトークンを検証し，クライアントから申告されたロールだけで権限を判断しない構成です．
+- Session TokenにはボードID，ロール，検証済みGuestIDを紐付け，Redisに30日間保存します．
+- WebSocket接続時や非公開ボード情報取得時にはサーバー側でトークンを検証し，クライアントから申告されたロールやGuestIDだけでは権限を判断しない構成です．
 
-### ボード削除
+### パスワード
 
-通常のボード削除では，作成時に発行したOwner Tokenを検証します．RedisにはトークンそのものではなくSHA-256ハッシュを保存し，作成者本人であることを確認します．
+- 新規に作成するプライベートボードの編集用・閲覧用パスワードは，Go標準ライブラリによるPBKDF2-HMAC-SHA256でハッシュ化してRedisに保存します．
+  - 反復回数: 210,000回
+  - ソルト: 16バイト（乱数）
+  - 導出鍵長: 32バイト
+  - 保存形式: `$pbkdf2-sha256$i=210000$<salt>$<derived-key>`
+- 平文パスワードはボード作成直後のレスポンスで一度だけ返し，ハッシュ値（`edit_password_hash` / `view_password_hash`）はAPIレスポンスに含めません．
+- 既存の平文パスワードを持つプライベートボードとの互換性のため，ハッシュが未設定の旧データに限り定数時間比較で照合し，正しいパスワードでの入室成功時にハッシュ化して平文フィールドを消去・更新します（遅延移行）．
+- ただし，本更新以降一度もパスワード入室が行われていない既存プライベートボードについては，Redis上に平文パスワードが残っている可能性があります．全件即時移行が必要な場合は別途移行処理の実施が必要です．
 
-管理者向け操作は別途 `ADMIN_TOKEN` によって保護しています．
+### セキュリティ上の注意
 
-> **共有時の注意:** 招待リンクを知っている人は，そのリンクに設定されたロールで参加できます．招待リンクはボードが削除されるまで有効で，現状は個別に失効させる機能や有効期限を設けていません．取り扱いには注意してください．
+- **アカウント認証基盤の不在:** アカウント登録やログイン基盤を持たないため，本人確認はブラウザに保存されたトークンに依存します．
+- **`localStorage` 保存とXSSリスク:** Guest TokenおよびOwner Tokenはフロントエンドの `localStorage` に保存されるため，将来的にXSSが発生した場合にブラウザ内のトークンが窃取されるリスクは残ります．
+- **招待リンクの取り扱い:** 招待リンクを知っている人は，そのリンクに設定されたロールで参加できます．招待トークンはボードが削除されるまで有効で，現状は有効期限や個別の失効機能を設けていません．
+- **既存平文データの残存可能性:** 上記のとおり，未入室の既存プライベートボードには平文パスワードが残っている可能性があります．
 
 ## API
 
@@ -187,27 +214,28 @@ Session TokenにはボードID，ロール，GuestIDを紐付け，Redisに30日
 
 | Method | Endpoint | 説明 |
 |---|---|---|
-| GET | `/api/boards` | ボード一覧を取得．通常は公開ボード，`ownerId` 指定時は該当Ownerのプライベートボードも取得 |
-| POST | `/api/boards/create` | ボードを作成 |
+| GET | `/api/boards` | 公開ボードの一覧を取得（`ownerId` クエリによる非公開ボード取得は無効） |
+| POST | `/api/boards/mine` | `owner_tokens` を受け取り，Owner Token検証に成功した自分のプライベートボードと公開ボードを取得 |
+| POST | `/api/boards/create` | ボードを作成．プライベートボードは初回のみ平文パスワードを返し，ハッシュ値は返さない．必要に応じて `guest_id` / `guest_token` も返却 |
 | POST | `/api/boards/delete` | Owner Tokenを検証してボードを削除 |
-| POST | `/api/boards/join` | 公開ボードまたはパスワード付きボードに参加し，Session Tokenを発行 |
-| GET | `/api/boards/info?boardId={id}` | ボードの公開情報を取得 |
+| POST | `/api/boards/join` | 公開ボードまたはプライベートボードに参加し，Session Tokenを発行．任意の `guest_id` / `guest_token` を受け取り，新規発行時はレスポンスに `guest_id` / `guest_token` を含める |
+| GET | `/api/boards/info?boardId={id}` | ボード情報を取得．公開ボードは認証不要．プライベートボードは有効なSession Token（`X-Access-Token` / `Authorization: Bearer` / `accessToken` クエリ）または `X-Owner-Token` が必須（未認証時 `401`）．パスワードやハッシュ値は返さない |
+
+※ 不正な `visibility` を持つボードへの `POST /api/boards/join` は，GuestIDやSessionを発行せず `400 Bad Request` で拒否します．
 
 ### 招待
 
 | Method | Endpoint | 説明 |
 |---|---|---|
 | POST | `/api/boards/invite/create` | Editor権限を持つユーザーが招待リンクを発行 |
-| POST | `/api/boards/invite/use` | 招待トークンを利用して参加し，Session Tokenを発行 |
+| POST | `/api/boards/invite/use` | 招待トークンを利用して参加し，Session Tokenを発行．任意の `guest_id` / `guest_token` を受け取り，新規発行時はレスポンスに `guest_id` / `guest_token` を含める |
 
 ### 管理者
 
 | Method | Endpoint | 説明 |
 |---|---|---|
-| GET | `/api/admin/boards` | 公開・プライベートを含む全ボードを取得 |
-| POST | `/api/admin/boards/delete` | 管理者権限でボードを削除 |
-
-管理者APIには管理者トークンが必要です．
+| GET | `/api/admin/boards` | 公開・プライベートを含む全ボードを取得（`X-Admin-Token` 必須） |
+| POST | `/api/admin/boards/delete` | 管理者権限でボードを削除（`X-Admin-Token` 必須） |
 
 ### WebSocket
 
@@ -377,7 +405,7 @@ go test -tags="api integration" -race -count=1 -cover ./...
 
 実行結果はリポジトリの [Actions](https://github.com/Kuru99/SharedWhiteboard/actions) から確認できます．各PushやPull Requestに対応するWorkflowを開くと，テスト結果と実行ログを確認できます．
 
-ローカル環境での実行方法は [e2e/README.md](e2e/README.md) を参照してください。
+ローカル環境での実行方法は [e2e/README.md](e2e/README.md) を参照してください．
 
 ## 環境変数
 
