@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { acquireInertBackground } from './ui/Modal'
 
 export interface WelcomeScreenProps {
   onCreateBoard?: () => void
@@ -15,9 +16,15 @@ function WelcomeScreen({ onCreateBoard, onOpenBoardList }: WelcomeScreenProps) {
   useEffect(() => {
     if (!tutorialOpen) return
 
+    const modal = modalContentRef.current
+    if (!modal) return
+
+    const releaseBackgroundInert = acquireInertBackground(modal)
     tutorialCloseRef.current?.focus({ preventScroll: true })
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (modal.closest('[inert]')) return
+
       if (event.key === 'Escape') {
         setTutorialOpen(false)
         tutorialTriggerRef.current?.focus()
@@ -25,8 +32,6 @@ function WelcomeScreen({ onCreateBoard, onOpenBoardList }: WelcomeScreenProps) {
       }
 
       if (event.key !== 'Tab') return
-      const modal = modalContentRef.current
-      if (!modal) return
 
       const focusable = Array.from(
         modal.querySelectorAll<HTMLElement>(
@@ -56,6 +61,7 @@ function WelcomeScreen({ onCreateBoard, onOpenBoardList }: WelcomeScreenProps) {
     document.addEventListener('keydown', handleKeyDown)
     return () => {
       document.removeEventListener('keydown', handleKeyDown)
+      releaseBackgroundInert()
     }
   }, [tutorialOpen])
 

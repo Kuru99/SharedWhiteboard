@@ -31,6 +31,66 @@ const focusableSelector = [
 // A small shared stack makes only the top-most modal respond to keyboard input.
 const modalStack: HTMLElement[] = []
 
+interface InertEntry {
+  count: number
+  wasInert: boolean
+}
+
+const inertEntries = new WeakMap<HTMLElement, InertEntry>()
+const nonInteractiveTags = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TEMPLATE'])
+
+/**
+ * Marks siblings along the ancestor chain up to document.body as inert,
+ * preserving pre-existing inert state and handling nested/StrictMode effects via ref-counting.
+ */
+export function acquireInertBackground(activeElement: HTMLElement): () => void {
+  const lockedElements: HTMLElement[] = []
+  let current: HTMLElement | null = activeElement
+
+  while (current && current !== document.body) {
+    const parent = current.parentElement
+    if (!parent) break
+
+    for (const child of Array.from(parent.children)) {
+      if (child === current || !(child instanceof HTMLElement)) continue
+      if (nonInteractiveTags.has(child.tagName)) continue
+
+      const existing = inertEntries.get(child)
+      if (existing) {
+        existing.count += 1
+      } else {
+        inertEntries.set(child, {
+          count: 1,
+          wasInert: child.hasAttribute('inert'),
+        })
+        child.setAttribute('inert', '')
+      }
+      lockedElements.push(child)
+    }
+
+    current = parent
+  }
+
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+
+    for (const element of lockedElements) {
+      const entry = inertEntries.get(element)
+      if (!entry) continue
+
+      entry.count -= 1
+      if (entry.count <= 0) {
+        inertEntries.delete(element)
+        if (!entry.wasInert) {
+          element.removeAttribute('inert')
+        }
+      }
+    }
+  }
+}
+
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(focusableSelector)).filter((element) => {
     if (element.getAttribute('aria-disabled') === 'true') return false
@@ -72,6 +132,7 @@ export default function Modal({
       : null
 
     modalStack.push(dialog)
+    const releaseBackgroundInert = acquireInertBackground(dialog)
 
     const focusInitialElement = () => {
       // Respect an autofocus element or focus already placed inside the dialog.
@@ -130,6 +191,7 @@ export default function Modal({
 
     return () => {
       document.removeEventListener('keydown', handleKeyDown, true)
+      releaseBackgroundInert()
 
       const stackIndex = modalStack.indexOf(dialog)
       const wasTopMost = stackIndex === modalStack.length - 1
