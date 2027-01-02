@@ -759,7 +759,7 @@ func resolveOrIssueGuestIdentity(requestedGuestID, requestedGuestToken string) (
 		return "", "", err
 	}
 	key := fmt.Sprintf(guestTokenKey, newGuestID)
-	ok, err := rdb.SetNX(ctx, key, hashToken(newGuestToken), 0).Err()
+	ok, err := rdb.SetNX(ctx, key, hashToken(newGuestToken), 0).Result()
 	if err != nil {
 		return "", "", err
 	}
