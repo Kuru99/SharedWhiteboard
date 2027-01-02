@@ -64,20 +64,25 @@ test('keeps a board after cancelling deletion and removes it after confirmation'
   const boardItem = page.locator('.board-item').filter({ hasText: title }).first();
   const menuButton = boardItem.getByRole('button', { name: `「${title}」の操作メニュー` });
   const deleteMenuItem = boardItem.getByRole('button', { name: '削除', exact: true });
+  const confirmDialog = page.getByRole('dialog', { name: 'ボードの削除確認' });
 
   await menuButton.click();
-  page.once('dialog', (dialog) => dialog.dismiss());
   await deleteMenuItem.click();
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog.getByRole('button', { name: 'キャンセル', exact: true }).click();
+  await expect(confirmDialog).toBeHidden();
   await expect(boardItem).toBeVisible();
 
   await menuButton.click();
+  await deleteMenuItem.click();
+  await expect(confirmDialog).toBeVisible();
   const deletion = page.waitForResponse((response) =>
     response.url().endsWith('/api/boards/delete') &&
     response.request().method() === 'POST',
   );
-  page.once('dialog', (dialog) => dialog.accept());
-  await deleteMenuItem.click();
+  await confirmDialog.getByRole('button', { name: '削除する', exact: true }).click();
   const response = await deletion;
   expect(response.ok()).toBeTruthy();
+  await expect(confirmDialog).toBeHidden();
   await expect(boardItem).toHaveCount(0);
 });
