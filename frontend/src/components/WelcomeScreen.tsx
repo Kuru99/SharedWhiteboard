@@ -27,7 +27,6 @@ function WelcomeScreen({ onCreateBoard, onOpenBoardList }: WelcomeScreenProps) {
 
       if (event.key === 'Escape') {
         setTutorialOpen(false)
-        tutorialTriggerRef.current?.focus()
         return
       }
 
@@ -62,12 +61,14 @@ function WelcomeScreen({ onCreateBoard, onOpenBoardList }: WelcomeScreenProps) {
     return () => {
       document.removeEventListener('keydown', handleKeyDown)
       releaseBackgroundInert()
+      if (tutorialTriggerRef.current?.isConnected) {
+        tutorialTriggerRef.current.focus({ preventScroll: true })
+      }
     }
   }, [tutorialOpen])
 
   const closeTutorial = () => {
     setTutorialOpen(false)
-    tutorialTriggerRef.current?.focus()
   }
 
   return (
