@@ -78,7 +78,9 @@ function WhiteboardApp() {
           const firstFocusable = sidebar.querySelector<HTMLElement>(
             'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
           )
-          firstFocusable?.focus({ preventScroll: true })
+          if (!sidebar.contains(document.activeElement)) {
+            firstFocusable?.focus({ preventScroll: true })
+          }
         })
         return () => window.cancelAnimationFrame(frameId)
       }
