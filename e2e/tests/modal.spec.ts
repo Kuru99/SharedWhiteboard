@@ -35,6 +35,62 @@ async function isFocusInside(dialog: ReturnType<Page['getByRole']>): Promise<boo
   return dialog.evaluate((element) => element.contains(document.activeElement));
 }
 
+async function getFocusableIndices(dialog: ReturnType<Page['getByRole']>): Promise<{
+  count: number;
+  activeIndex: number;
+}> {
+  return dialog.evaluate((element) => {
+    const selector = [
+      'a[href]',
+      'area[href]',
+      'button:not([disabled])',
+      'input:not([disabled]):not([type="hidden"])',
+      'select:not([disabled])',
+      'textarea:not([disabled])',
+      'iframe',
+      '[contenteditable="true"]',
+      '[tabindex]:not([tabindex="-1"])',
+    ].join(',');
+    const focusable = Array.from(element.querySelectorAll<HTMLElement>(selector)).filter((node) => {
+      if (node.getAttribute('aria-disabled') === 'true') return false;
+      if (node.getAttribute('aria-hidden') === 'true') return false;
+      if (node.tabIndex < 0) return false;
+      if (node.getClientRects().length === 0) return false;
+      return getComputedStyle(node).visibility !== 'hidden';
+    });
+    return {
+      count: focusable.length,
+      activeIndex: focusable.indexOf(document.activeElement as HTMLElement),
+    };
+  });
+}
+
+async function focusElementAt(dialog: ReturnType<Page['getByRole']>, index: number): Promise<void> {
+  await dialog.evaluate((element, targetIndex) => {
+    const selector = [
+      'a[href]',
+      'area[href]',
+      'button:not([disabled])',
+      'input:not([disabled]):not([type="hidden"])',
+      'select:not([disabled])',
+      'textarea:not([disabled])',
+      'iframe',
+      '[contenteditable="true"]',
+      '[tabindex]:not([tabindex="-1"])',
+    ].join(',');
+    const focusable = Array.from(element.querySelectorAll<HTMLElement>(selector)).filter((node) => {
+      if (node.getAttribute('aria-disabled') === 'true') return false;
+      if (node.getAttribute('aria-hidden') === 'true') return false;
+      if (node.tabIndex < 0) return false;
+      if (node.getClientRects().length === 0) return false;
+      return getComputedStyle(node).visibility !== 'hidden';
+    });
+    const target = focusable[targetIndex];
+    if (!target) throw new Error(`Focusable element at index ${targetIndex} was not found`);
+    target.focus();
+  }, index);
+}
+
 test('common modal traps focus, sets background inert, closes on Escape, and restores focus', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await createPrivateBoard(page, `E2E modal focus ${Date.now()}`);
@@ -49,18 +105,28 @@ test('common modal traps focus, sets background inert, closes on Escape, and res
   await expect(root).toHaveAttribute('inert', '');
   await expect.poll(() => isFocusInside(dialog)).toBe(true);
 
-  const focusableCount = await dialog.locator('button:not([disabled]), input:not([disabled])').count();
-  expect(focusableCount).toBeGreaterThan(1);
+  const initialFocusable = await getFocusableIndices(dialog);
+  expect(initialFocusable.count).toBeGreaterThan(1);
 
-  for (let i = 0; i < focusableCount + 1; i += 1) {
+  for (let i = 0; i < initialFocusable.count + 1; i += 1) {
     await page.keyboard.press('Tab');
     expect(await isFocusInside(dialog)).toBe(true);
   }
 
-  for (let i = 0; i < focusableCount + 1; i += 1) {
+  for (let i = 0; i < initialFocusable.count + 1; i += 1) {
     await page.keyboard.press('Shift+Tab');
     expect(await isFocusInside(dialog)).toBe(true);
   }
+
+  await focusElementAt(dialog, initialFocusable.count - 1);
+  expect((await getFocusableIndices(dialog)).activeIndex).toBe(initialFocusable.count - 1);
+  await page.keyboard.press('Tab');
+  expect((await getFocusableIndices(dialog)).activeIndex).toBe(0);
+
+  await focusElementAt(dialog, 0);
+  expect((await getFocusableIndices(dialog)).activeIndex).toBe(0);
+  await page.keyboard.press('Shift+Tab');
+  expect((await getFocusableIndices(dialog)).activeIndex).toBe(initialFocusable.count - 1);
 
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
@@ -153,8 +219,14 @@ test('delete confirmation modal cancels safely and prevents duplicate requests w
   );
   await confirmDialog.getByRole('button', { name: '削除する', exact: true }).click();
 
-  await expect(confirmDialog.getByRole('button', { name: '削除中…' })).toBeDisabled();
+  const deletingButton = confirmDialog.getByRole('button', { name: '削除中…' });
+  await expect(deletingButton).toBeDisabled();
   await expect(confirmDialog.getByRole('button', { name: 'キャンセル', exact: true })).toBeDisabled();
+
+  // Disabled blocks normal user clicks; also verify programmatic click events do not trigger a duplicate request.
+  await deletingButton.evaluate((element) => {
+    element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
   await page.keyboard.press('Escape');
   await expect(confirmDialog).toBeVisible();
   expect(deleteRequestCount).toBe(1);
