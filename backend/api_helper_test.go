@@ -26,6 +26,7 @@ func setupAPITest(t *testing.T) *httptest.Server {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/boards", corsMiddleware(handleGetBoards))
+	mux.HandleFunc("/api/boards/mine", corsMiddleware(handleGetMyBoards))
 	mux.HandleFunc("/api/boards/create", corsMiddleware(handleCreateBoard))
 	mux.HandleFunc("/api/boards/delete", corsMiddleware(handleDeleteBoard))
 	mux.HandleFunc("/api/boards/join", corsMiddleware(handleJoinBoard))
@@ -123,5 +124,12 @@ func assertAPITestBoardAbsent(t *testing.T, boardID string) {
 	}
 	if exists != 0 {
 		t.Errorf("ボード %q のメタデータが残っている", boardID)
+	}
+}
+
+func seedAPITestGuestIdentity(t *testing.T, guestID, guestToken string) {
+	t.Helper()
+	if err := rdb.Set(ctx, fmt.Sprintf(guestTokenKey, guestID), hashToken(guestToken), 0).Err(); err != nil {
+		t.Fatalf("テスト用GuestID認証情報の保存に失敗: %v", err)
 	}
 }

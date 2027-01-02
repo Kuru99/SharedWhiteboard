@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/hex"
 	"errors"
 	"io"
 	"math/big"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -137,5 +139,135 @@ func TestHashOwnerToken(t *testing.T) {
 func TestVerifyOwnerTokenRejectsEmpty(t *testing.T) {
 	if verifyOwnerToken("unit-test-board", "") {
 		t.Fatal("空の作成者トークンが受け入れられた")
+	}
+}
+
+// TestPBKDF2SHA256Vectors は既知のテストベクトルでPBKDF2-HMAC-SHA256の計算結果が正しいことを確認する。
+func TestPBKDF2SHA256Vectors(t *testing.T) {
+	tests := []struct {
+		name     string
+		password string
+		salt     string
+		iter     int
+		keyLen   int
+		wantHex  string
+	}{
+		{
+			name:     "iterations=1",
+			password: "password",
+			salt:     "salt",
+			iter:     1,
+			keyLen:   32,
+			wantHex:  "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b",
+		},
+		{
+			name:     "iterations=2",
+			password: "password",
+			salt:     "salt",
+			iter:     2,
+			keyLen:   32,
+			wantHex:  "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43",
+		},
+		{
+			name:     "iterations=4096",
+			password: "password",
+			salt:     "salt",
+			iter:     4096,
+			keyLen:   32,
+			wantHex:  "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := hex.EncodeToString(pbkdf2SHA256([]byte(tt.password), []byte(tt.salt), tt.iter, tt.keyLen))
+			if got != tt.wantHex {
+				t.Errorf("pbkdf2SHA256() = %q, want %q", got, tt.wantHex)
+			}
+		})
+	}
+}
+
+// TestHashAndVerifyPassword はソルト付きPBKDF2ハッシュの形式・一意性・検証成否を確認する。
+func TestHashAndVerifyPassword(t *testing.T) {
+	const password = "secret-password-123"
+	hash1, err := hashPassword(password)
+	if err != nil {
+		t.Fatalf("hashPassword() failed: %v", err)
+	}
+	hash2, err := hashPassword(password)
+	if err != nil {
+		t.Fatalf("hashPassword() second call failed: %v", err)
+	}
+
+	if !strings.HasPrefix(hash1, "$pbkdf2-sha256$i=210000$") {
+		t.Errorf("unexpected hash format: %q", hash1)
+	}
+	if strings.Contains(hash1, password) {
+		t.Errorf("hash must not contain plaintext password: %q", hash1)
+	}
+	if hash1 == hash2 {
+		t.Error("same password must produce distinct salted hashes")
+	}
+	if !verifyPasswordHash(password, hash1) {
+		t.Error("verifyPasswordHash() returned false for valid password")
+	}
+	if verifyPasswordHash("wrong-password", hash1) {
+		t.Error("verifyPasswordHash() returned true for wrong password")
+	}
+	for _, invalid := range []string{"", "plaintext", "$sha256$i=1$aa$bb", "$pbkdf2-sha256$i=0$aa$bb", "$pbkdf2-sha256$i=10$!!!$bb"} {
+		if verifyPasswordHash(password, invalid) {
+			t.Errorf("verifyPasswordHash() accepted invalid hash %q", invalid)
+		}
+	}
+}
+
+// TestVerifyBoardPassword はハッシュ化パスワードと旧平文パスワードのロール判定および移行フラグを確認する。
+func TestVerifyBoardPassword(t *testing.T) {
+	editHash, err := hashPassword("edit-pass")
+	if err != nil {
+		t.Fatalf("hashPassword(edit) failed: %v", err)
+	}
+	viewHash, err := hashPassword("view-pass")
+	if err != nil {
+		t.Fatalf("hashPassword(view) failed: %v", err)
+	}
+
+	hashedBoard := &Board{
+		ID:               "hashed",
+		EditPasswordHash: editHash,
+		ViewPasswordHash: viewHash,
+	}
+	legacyBoard := &Board{
+		ID:           "legacy",
+		EditPassword: "legacy-edit",
+		ViewPassword: "legacy-view",
+	}
+
+	tests := []struct {
+		name          string
+		board         *Board
+		password      string
+		wantRole      Role
+		wantOK        bool
+		wantMigration bool
+	}{
+		{name: "ハッシュ化Editor", board: hashedBoard, password: "edit-pass", wantRole: RoleEditor, wantOK: true, wantMigration: false},
+		{name: "ハッシュ化Viewer", board: hashedBoard, password: "view-pass", wantRole: RoleViewer, wantOK: true, wantMigration: false},
+		{name: "ハッシュ化パスワード不一致", board: hashedBoard, password: "wrong", wantRole: "", wantOK: false, wantMigration: false},
+		{name: "旧平文Editor", board: legacyBoard, password: "legacy-edit", wantRole: RoleEditor, wantOK: true, wantMigration: true},
+		{name: "旧平文Viewer", board: legacyBoard, password: "legacy-view", wantRole: RoleViewer, wantOK: true, wantMigration: true},
+		{name: "空パスワード", board: hashedBoard, password: "", wantRole: "", wantOK: false, wantMigration: false},
+		{name: "nilボード", board: nil, password: "edit-pass", wantRole: "", wantOK: false, wantMigration: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			role, ok, needsMigration := verifyBoardPassword(tt.board, tt.password)
+			if role != tt.wantRole || ok != tt.wantOK || needsMigration != tt.wantMigration {
+				t.Errorf("verifyBoardPassword() = (%q, %t, %t), want (%q, %t, %t)",
+					role, ok, needsMigration, tt.wantRole, tt.wantOK, tt.wantMigration)
+			}
+		})
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -42,8 +43,15 @@ func TestCORSMiddleware(t *testing.T) {
 			if got := rec.Header().Get("Access-Control-Allow-Methods"); got != "GET, POST, OPTIONS" {
 				t.Errorf("Allow-Methods = %q, want %q", got, "GET, POST, OPTIONS")
 			}
-			if got := rec.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, X-Admin-Token" {
-				t.Errorf("Allow-Headers = %q, want %q", got, "Content-Type, X-Admin-Token")
+			const wantAllowHeaders = "Content-Type, X-Admin-Token, X-Access-Token, X-Owner-Token, Authorization"
+			gotAllowHeaders := rec.Header().Get("Access-Control-Allow-Headers")
+			if gotAllowHeaders != wantAllowHeaders {
+				t.Errorf("Allow-Headers = %q, want %q", gotAllowHeaders, wantAllowHeaders)
+			}
+			for _, required := range []string{"X-Access-Token", "X-Owner-Token", "Authorization"} {
+				if !strings.Contains(gotAllowHeaders, required) {
+					t.Errorf("Allow-Headers %q に %q が含まれていない", gotAllowHeaders, required)
+				}
 			}
 		})
 	}

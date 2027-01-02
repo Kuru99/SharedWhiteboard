@@ -3,13 +3,14 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"testing"
 	"time"
 )
 
-// TestAPI招待作成と使用 は招待の保存内容・有効期限なし設定と、使用後のセッション発行を確認する。
+// TestAPI招待作成と使用 は招待の保存内容・有効期限なし設定と、使用時のGuestID発行・本人確認・セッション発行を確認する。
 func TestAPI招待作成と使用(t *testing.T) {
 	server := setupAPITest(t)
 	board := Board{ID: "invite-board", Title: "招待対象", Visibility: VisibilityPrivate, OwnerID: "owner-a"}
@@ -45,45 +46,93 @@ func TestAPI招待作成と使用(t *testing.T) {
 		t.Errorf("招待トークンTTL = %v, want -1 (期限なし), err=%v", inviteTTL, err)
 	}
 
-	useResponse := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/use",
-		fmt.Sprintf(`{"invite_token":%q,"guest_id":"guest-c"}`, created.InviteToken), nil)
-	assertAPITestStatus(t, useResponse, http.StatusOK)
-	var used struct {
-		AccessToken string      `json:"access_token"`
-		Role        Role        `json:"role"`
-		Board       BoardPublic `json:"board"`
-	}
-	decodeAPITestJSON(t, useResponse.body, &used)
-	if used.AccessToken == "" || used.Role != RoleViewer || used.Board.ID != board.ID {
-		t.Fatalf("招待使用レスポンス = %+v", used)
-	}
-	sessionData, err := rdb.Get(ctx, fmt.Sprintf(sessionKey, used.AccessToken)).Bytes()
-	if err != nil {
-		t.Fatalf("招待利用者のセッションが保存されていない: %v", err)
-	}
-	var session Session
-	decodeAPITestJSON(t, sessionData, &session)
-	if session.BoardID != board.ID || session.Role != RoleViewer || session.GuestID != "guest-c" {
-		t.Errorf("招待利用者のセッション = %+v", session)
-	}
-	ttl, err := rdb.TTL(ctx, fmt.Sprintf(sessionKey, used.AccessToken)).Result()
-	if err != nil || ttl <= 0 || ttl > 30*24*time.Hour {
-		t.Errorf("招待利用者セッションTTL = %v, want 0より大きく30日以下, err=%v", ttl, err)
-	}
+	t.Run("GuestID未指定でサーバーがIDとtokenを発行する", func(t *testing.T) {
+		useResponse := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/use",
+			fmt.Sprintf(`{"invite_token":%q}`, created.InviteToken), nil)
+		assertAPITestStatus(t, useResponse, http.StatusOK)
+		var used struct {
+			AccessToken string      `json:"access_token"`
+			Role        Role        `json:"role"`
+			Board       BoardPublic `json:"board"`
+			GuestID     string      `json:"guest_id"`
+			GuestToken  string      `json:"guest_token"`
+		}
+		decodeAPITestJSON(t, useResponse.body, &used)
+		if used.AccessToken == "" || used.Role != RoleViewer || used.Board.ID != board.ID || used.GuestID == "" || used.GuestToken == "" {
+			t.Fatalf("招待使用レスポンス = %+v", used)
+		}
+		for _, field := range []string{`"edit_password"`, `"view_password"`, `"edit_password_hash"`, `"view_password_hash"`, `"owner_id"`} {
+			if bytes.Contains(useResponse.body, []byte(field)) {
+				t.Errorf("招待使用レスポンスに機密フィールド %s が含まれている", field)
+			}
+		}
+		sessionData, err := rdb.Get(ctx, fmt.Sprintf(sessionKey, used.AccessToken)).Bytes()
+		if err != nil {
+			t.Fatalf("招待利用者のセッションが保存されていない: %v", err)
+		}
+		var session Session
+		decodeAPITestJSON(t, sessionData, &session)
+		if session.BoardID != board.ID || session.Role != RoleViewer || session.GuestID != used.GuestID {
+			t.Errorf("招待利用者のセッション = %+v", session)
+		}
+		ttl, err := rdb.TTL(ctx, fmt.Sprintf(sessionKey, used.AccessToken)).Result()
+		if err != nil || ttl <= 0 || ttl > 30*24*time.Hour {
+			t.Errorf("招待利用者セッションTTL = %v, want 0より大きく30日以下, err=%v", ttl, err)
+		}
 
-	emptyGuestResponse := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/use",
-		fmt.Sprintf(`{"invite_token":%q,"guest_id":" "}`, created.InviteToken), nil)
-	assertAPITestStatus(t, emptyGuestResponse, http.StatusBadRequest)
+		// 発行されたIDとtokenで再参加できる
+		rejoin := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/use",
+			fmt.Sprintf(`{"invite_token":%q,"guest_id":%q,"guest_token":%q}`, created.InviteToken, used.GuestID, used.GuestToken), nil)
+		assertAPITestStatus(t, rejoin, http.StatusOK)
+		var rejoinPayload struct {
+			GuestID string `json:"guest_id"`
+		}
+		decodeAPITestJSON(t, rejoin.body, &rejoinPayload)
+		if rejoinPayload.GuestID != used.GuestID {
+			t.Errorf("招待再使用時のguest_id = %q, want %q", rejoinPayload.GuestID, used.GuestID)
+		}
+
+		// 不正なtokenまたはtokenなしでは他人のIDを再利用できない
+		for _, body := range []string{
+			fmt.Sprintf(`{"invite_token":%q,"guest_id":%q}`, created.InviteToken, used.GuestID),
+			fmt.Sprintf(`{"invite_token":%q,"guest_id":%q,"guest_token":"wrong"}`, created.InviteToken, used.GuestID),
+		} {
+			resp := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/use", body, nil)
+			assertAPITestStatus(t, resp, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("未登録のGuestIDを指定してもそのまま採用しない", func(t *testing.T) {
+		resp := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/use",
+			fmt.Sprintf(`{"invite_token":%q,"guest_id":"unregistered-invite-guest"}`, created.InviteToken), nil)
+		assertAPITestStatus(t, resp, http.StatusOK)
+		var used struct {
+			GuestID    string `json:"guest_id"`
+			GuestToken string `json:"guest_token"`
+		}
+		decodeAPITestJSON(t, resp.body, &used)
+		if used.GuestID == "" || used.GuestID == "unregistered-invite-guest" || used.GuestToken == "" {
+			t.Fatalf("未登録IDが採用されたか新ID/tokenが未発行: %+v", used)
+		}
+	})
 }
 
 // TestAPIViewによる招待作成拒否 はViewerが招待を作成できず、Redisにも招待が保存されないことを確認する。
 func TestAPIViewによる招待作成拒否(t *testing.T) {
 	server := setupAPITest(t)
-	board := Board{ID: "viewer-invite-board", Title: "Viewer", Visibility: VisibilityPrivate, OwnerID: "owner-a", EditPassword: "edit", ViewPassword: "view"}
+	editHash, err := hashPassword("edit")
+	if err != nil {
+		t.Fatalf("ハッシュ生成に失敗: %v", err)
+	}
+	viewHash, err := hashPassword("view")
+	if err != nil {
+		t.Fatalf("ハッシュ生成に失敗: %v", err)
+	}
+	board := Board{ID: "viewer-invite-board", Title: "Viewer", Visibility: VisibilityPrivate, OwnerID: "owner-a", EditPasswordHash: editHash, ViewPasswordHash: viewHash}
 	seedAPITestBoard(t, board)
 
 	joinResponse := requestAPITest(t, server, http.MethodPost, "/api/boards/join",
-		fmt.Sprintf(`{"board_id":%q,"password":%q,"guest_id":"viewer-a"}`, board.ID, board.ViewPassword), nil)
+		fmt.Sprintf(`{"board_id":%q,"password":"view"}`, board.ID), nil)
 	assertAPITestStatus(t, joinResponse, http.StatusOK)
 	var joined struct {
 		AccessToken string `json:"access_token"`
@@ -111,7 +160,7 @@ func TestAPIViewによる招待作成拒否(t *testing.T) {
 func TestAPI無効な招待トークン(t *testing.T) {
 	server := setupAPITest(t)
 	response := requestAPITest(t, server, http.MethodPost, "/api/boards/invite/use",
-		`{"invite_token":"invalid-token","guest_id":"guest-a"}`, nil)
+		`{"invite_token":"invalid-token"}`, nil)
 	assertAPITestStatus(t, response, http.StatusNotFound)
 
 	count, err := rdb.DBSize(ctx).Result()
