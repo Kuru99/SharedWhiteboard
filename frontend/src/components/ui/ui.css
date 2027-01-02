@@ -201,13 +201,16 @@
   display: grid;
   place-items: center;
   padding: var(--space-4);
-  background: rgb(36 43 38 / 35%);
+  background: rgb(36 43 38 / 40%);
+  backdrop-filter: blur(2px);
 }
 
 .ui-modal {
+  display: flex;
+  flex-direction: column;
   width: min(100%, 520px);
-  max-height: min(680px, calc(100vh - var(--space-8)));
-  overflow: auto;
+  max-height: min(680px, calc(100dvh - var(--space-8)));
+  overflow: hidden;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
@@ -220,6 +223,7 @@
 .ui-modal__header,
 .ui-modal__footer {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-4) var(--space-5);
@@ -231,20 +235,28 @@
 }
 
 .ui-modal__title {
+  min-width: 0;
   margin: 0;
   color: var(--color-text-primary);
   font-size: var(--font-size-lg);
+  line-height: 1.4;
 }
 
 .ui-modal__close {
-  width: 32px;
-  height: 32px;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: 1.5rem;
-  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .ui-modal__close:hover {
@@ -252,14 +264,27 @@
   color: var(--color-text-primary);
 }
 
+.ui-button:focus-visible,
+.ui-icon-button:focus-visible,
+.ui-modal__close:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 .ui-modal__body {
+  flex: 1 1 auto;
+  min-height: 0;
   padding: var(--space-5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .ui-modal__footer {
   justify-content: flex-end;
   flex-wrap: wrap;
   border-top: 1px solid var(--color-border);
+  background: var(--color-background);
 }
 
 @media (max-width: 600px) {
@@ -278,5 +303,15 @@
 
   .ui-modal__body {
     padding: var(--space-4);
+  }
+}
+
+@media (max-height: 450px) {
+  .ui-modal-overlay {
+    padding: var(--space-2);
+  }
+
+  .ui-modal {
+    max-height: calc(100dvh - var(--space-4));
   }
 }

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Button, Input, Modal } from './ui';
+import { Button, Input, LockIcon, Modal } from './ui';
 import './JoinBoardModal.css';
 
 interface JoinBoardModalProps {
@@ -22,8 +22,9 @@ const JoinBoardModal: React.FC<JoinBoardModalProps> = ({ board, guestId, onSucce
   const [error, setError] = useState('');
 
   const handleJoin = async () => {
+    if (loading) return;
     if (!password.trim()) {
-      setError('パスワードを入力してください');
+      setError('パスワードを入力してください。');
       return;
     }
     setLoading(true);
@@ -47,8 +48,8 @@ const JoinBoardModal: React.FC<JoinBoardModalProps> = ({ board, guestId, onSucce
       } else {
         setError('入室に失敗しました。もう一度お試しください。');
       }
-    } catch (e) {
-      setError('通信エラーが発生しました。');
+    } catch {
+      setError('通信エラーが発生しました。接続状態を確認してもう一度お試しください。');
     } finally {
       setLoading(false);
     }
@@ -60,7 +61,7 @@ const JoinBoardModal: React.FC<JoinBoardModalProps> = ({ board, guestId, onSucce
       onClose={onClose}
       title={
         <span className="join-modal-title">
-          <span aria-hidden="true">🔒</span>
+          <LockIcon size={20} />
           <span>プライベートボードに入室</span>
         </span>
       }
@@ -70,16 +71,14 @@ const JoinBoardModal: React.FC<JoinBoardModalProps> = ({ board, guestId, onSucce
             キャンセル
           </Button>
           <Button variant="primary" onClick={handleJoin} disabled={loading}>
-            {loading ? '確認中...' : '入室する'}
+            {loading ? '確認中…' : '入室する'}
           </Button>
         </div>
       }
     >
       <p className="join-modal-board-name">「{board.title}」</p>
       <p className="join-modal-desc">
-        このボードはプライベートです。
-        <br />
-        共有されたパスワードを入力してください。
+        このボードはプライベートです。共有されたパスワードを入力してください。
       </p>
 
       <div className="join-form">
@@ -87,10 +86,21 @@ const JoinBoardModal: React.FC<JoinBoardModalProps> = ({ board, guestId, onSucce
           id="board-password"
           label="パスワード"
           type="password"
-          placeholder="パスワードを入力..."
+          autoComplete="current-password"
+          placeholder="パスワードを入力"
           value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && handleJoin()}
+          onChange={(e) => {
+            setPassword(e.target.value);
+            if (error) setError('');
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              handleJoin();
+            }
+          }}
+          disabled={loading}
           error={error || undefined}
           className="join-password-input"
           autoFocus
@@ -98,10 +108,10 @@ const JoinBoardModal: React.FC<JoinBoardModalProps> = ({ board, guestId, onSucce
       </div>
 
       <div className="password-hint">
-        <span>💡 ヒント</span>
+        <span className="password-hint-title">パスワードの違い</span>
         <ul>
-          <li>編集用パスワード → 描画・編集ができます</li>
-          <li>閲覧用パスワード → 見るだけ（描画不可）</li>
+          <li>編集用パスワード：描画・編集ができます</li>
+          <li>閲覧用パスワード：閲覧のみ（描画不可）</li>
         </ul>
       </div>
     </Modal>

@@ -29,8 +29,8 @@
 
 .invite-feedback--error {
   border-color: var(--color-danger);
-  background: #fff5f5;
-  color: var(--color-danger);
+  background: var(--color-danger-light);
+  color: var(--color-danger-hover);
 }
 
 .invite-feedback-prefix {
@@ -64,6 +64,7 @@
 .invite-role-badge {
   display: inline-flex;
   align-items: center;
+  gap: var(--space-1);
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
   font-size: var(--font-size-sm);
@@ -72,7 +73,7 @@
 
 .invite-role-badge--editor {
   background: var(--color-primary-light);
-  color: var(--color-text-primary);
+  color: var(--color-primary-hover);
 }
 
 .invite-role-badge--viewer {
@@ -98,7 +99,7 @@
 }
 
 .invite-link-input {
-  font-family: monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.8rem;
   color: var(--color-text-primary);
   text-overflow: ellipsis;
@@ -106,6 +107,7 @@
 
 .copy-link-btn {
   flex: 0 0 auto;
+  min-height: 40px;
   white-space: nowrap;
 }
 
@@ -127,7 +129,7 @@
 
 .viewer-btn:hover:not(:disabled) {
   border-color: var(--color-text-secondary);
-  background: #edf0ed;
+  background: var(--color-border);
 }
 
 .invite-note {
@@ -139,6 +141,10 @@
   color: var(--color-text-secondary);
   font-size: 0.8rem;
   line-height: 1.5;
+}
+
+.invite-note strong {
+  color: var(--color-text-primary);
 }
 
 .invite-done-btn {

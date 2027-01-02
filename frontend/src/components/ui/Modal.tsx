@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { CloseIcon } from './HandDrawnIcons'
 import './ui.css'
 
 export type ModalSize = 'sm' | 'md' | 'lg'
@@ -156,7 +157,9 @@ export default function Modal({
       >
         <header className="ui-modal__header">
           {hasTitle && <h2 id={titleId} className="ui-modal__title">{title}</h2>}
-          <button className="ui-modal__close" type="button" onClick={onClose} aria-label="閉じる">×</button>
+          <button className="ui-modal__close" type="button" onClick={onClose} aria-label="閉じる">
+            <CloseIcon size={18} />
+          </button>
         </header>
         <div className="ui-modal__body">{children}</div>
         {footer && <footer className="ui-modal__footer">{footer}</footer>}

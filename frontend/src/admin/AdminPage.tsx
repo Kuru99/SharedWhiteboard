@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Button, ClearIcon, LockIcon, Modal, UnlockIcon } from '../components/ui'
 import './AdminPage.css'
 
 type AdminBoard = {
@@ -21,25 +22,28 @@ const getApiHost = () => {
   return `${protocol}//${window.location.hostname}:8000`
 }
 
-
 export default function AdminPage() {
   useEffect(() => {
-  document.body.classList.add('admin-body')
+    document.body.classList.add('admin-body')
 
-  return () => {
-    document.body.classList.remove('admin-body')
-  }
+    return () => {
+      document.body.classList.remove('admin-body')
+    }
   }, [])
+
   const [token, setToken] = useState('')
   const [boards, setBoards] = useState<AdminBoard[]>([])
+  const [hasLoaded, setHasLoaded] = useState(false)
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [boardToDelete, setBoardToDelete] = useState<AdminBoard | null>(null)
 
   const apiHost = getApiHost()
 
   const loadBoards = async () => {
+    if (loading) return
     if (!token.trim()) {
       setError('管理者トークンを入力してください。')
       return
@@ -67,6 +71,7 @@ export default function AdminPage() {
 
       const data: AdminBoard[] = await response.json()
       setBoards(data)
+      setHasLoaded(true)
       setMessage(`${data.length} 件のボードを取得しました。`)
     } catch (err) {
       setError(
@@ -79,12 +84,9 @@ export default function AdminPage() {
     }
   }
 
-  const deleteBoard = async (board: AdminBoard) => {
-    const confirmed = window.confirm(
-      `本当に「${board.title}」を削除しますか？\nこの操作は取り消せません。`,
-    )
-
-    if (!confirmed) return
+  const confirmDeleteBoard = async () => {
+    if (!boardToDelete || loading) return
+    const target = boardToDelete
 
     setLoading(true)
     setError('')
@@ -98,7 +100,7 @@ export default function AdminPage() {
           'X-Admin-Token': token,
         },
         body: JSON.stringify({
-          boardId: board.id,
+          boardId: target.id,
         }),
       })
 
@@ -115,22 +117,25 @@ export default function AdminPage() {
       }
 
       setBoards((current) =>
-        current.filter((item) => item.id !== board.id),
+        current.filter((item) => item.id !== target.id),
       )
-      setMessage(`「${board.title}」を削除しました。`)
+      setMessage(`「${target.title || '名称未設定'}」を削除しました。`)
+      setBoardToDelete(null)
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
           : '削除中にエラーが発生しました。',
       )
+      setBoardToDelete(null)
     } finally {
       setLoading(false)
     }
   }
 
+  const trimmedSearch = search.trim()
   const filteredBoards = boards.filter((board) =>
-    board.title.toLowerCase().includes(search.trim().toLowerCase()),
+    board.title.toLowerCase().includes(trimmedSearch.toLowerCase()),
   )
 
   return (
@@ -153,6 +158,13 @@ export default function AdminPage() {
             autoComplete="off"
             value={token}
             onChange={(event) => setToken(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                loadBoards()
+              }
+            }}
             placeholder="管理者トークンを入力"
           />
 
@@ -169,14 +181,28 @@ export default function AdminPage() {
           トークンはこの画面のメモリ上だけで扱い、ブラウザには保存しません。
         </p>
 
-        {error && <p className="admin-error">{error}</p>}
-        {message && <p className="admin-message">{message}</p>}
+        {error && (
+          <p className="admin-error" role="alert" aria-live="assertive">
+            <span className="admin-feedback-prefix">エラー：</span>
+            <span>{error}</span>
+          </p>
+        )}
+        {message && (
+          <p className="admin-message" role="status" aria-live="polite">
+            <span className="admin-feedback-prefix">完了：</span>
+            <span>{message}</span>
+          </p>
+        )}
       </section>
 
       <section className="admin-panel">
         <div className="admin-list-heading">
           <h2>ボード一覧</h2>
-          <span>{filteredBoards.length} 件</span>
+          <span>
+            {hasLoaded && trimmedSearch
+              ? `${filteredBoards.length} / ${boards.length} 件`
+              : `${filteredBoards.length} 件`}
+          </span>
         </div>
 
         <label htmlFor="board-search">ボード名で検索</label>
@@ -188,52 +214,96 @@ export default function AdminPage() {
           placeholder="ボード名を入力"
         />
 
-        {boards.length === 0 ? (
+        {!hasLoaded ? (
           <p className="admin-empty">
             ボード一覧を取得すると、ここに表示されます。
           </p>
+        ) : boards.length === 0 ? (
+          <p className="admin-empty">登録されているボードはありません。</p>
         ) : filteredBoards.length === 0 ? (
-          <p className="admin-empty">一致するボードがありません。</p>
+          <p className="admin-empty">
+            「{trimmedSearch}」に一致するボードがありません。
+          </p>
         ) : (
           <ul className="admin-board-list">
-            {filteredBoards.map((board) => (
-              <li className="admin-board-item" key={board.id}>
-                <div className="admin-board-info">
-                  <h3>{board.title || '名称未設定'}</h3>
+            {filteredBoards.map((board) => {
+              const isPrivate = board.visibility === 'private'
+              return (
+                <li className="admin-board-item" key={board.id}>
+                  <div className="admin-board-info">
+                    <h3>{board.title || '名称未設定'}</h3>
 
-                  <div className="admin-board-meta">
-                    <span
-                      className={
-                        board.visibility === 'private'
-                          ? 'admin-visibility private'
-                          : 'admin-visibility public'
-                      }
-                    >
-                      {board.visibility === 'private' ? '非公開' : '公開'}
-                    </span>
+                    <div className="admin-board-meta">
+                      <span
+                        className={
+                          isPrivate
+                            ? 'admin-visibility private'
+                            : 'admin-visibility public'
+                        }
+                      >
+                        {isPrivate ? <LockIcon size={14} /> : <UnlockIcon size={14} />}
+                        <span>{isPrivate ? '非公開' : '公開'}</span>
+                      </span>
 
-                    <span>
-                      作成日時：
-                      {Number.isNaN(Date.parse(board.createdAt))
-                        ? '不明'
-                        : new Date(board.createdAt).toLocaleString('ja-JP')}
-                    </span>
+                      <span>
+                        作成日時：
+                        {Number.isNaN(Date.parse(board.createdAt))
+                          ? '不明'
+                          : new Date(board.createdAt).toLocaleString('ja-JP')}
+                      </span>
+                    </div>
                   </div>
-                </div>
 
-                <button
-                  type="button"
-                  className="admin-delete-button"
-                  onClick={() => deleteBoard(board)}
-                  disabled={loading}
-                >
-                  削除
-                </button>
-              </li>
-            ))}
+                  <button
+                    type="button"
+                    className="admin-delete-button"
+                    onClick={() => setBoardToDelete(board)}
+                    disabled={loading}
+                    aria-label={`「${board.title || '名称未設定'}」を削除`}
+                  >
+                    <ClearIcon size={16} />
+                    <span>削除</span>
+                  </button>
+                </li>
+              )
+            })}
           </ul>
         )}
       </section>
+
+      <Modal
+        open={boardToDelete !== null}
+        onClose={() => {
+          if (!loading) setBoardToDelete(null)
+        }}
+        size="sm"
+        title="ボードの削除確認"
+        footer={
+          <div className="admin-confirm-actions">
+            <Button
+              variant="secondary"
+              onClick={() => setBoardToDelete(null)}
+              disabled={loading}
+            >
+              キャンセル
+            </Button>
+            <Button
+              variant="danger"
+              onClick={confirmDeleteBoard}
+              disabled={loading}
+            >
+              {loading ? '削除中…' : '削除する'}
+            </Button>
+          </div>
+        }
+      >
+        <p className="admin-confirm-text">
+          「<strong>{boardToDelete?.title || '名称未設定'}</strong>」を削除します。
+        </p>
+        <p className="admin-confirm-warning">
+          この操作は取り消せません。本当に削除しますか？
+        </p>
+      </Modal>
     </main>
   )
 }

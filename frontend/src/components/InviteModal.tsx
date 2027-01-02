@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, Input, Modal } from './ui';
+import { Button, CheckIcon, EyeIcon, Input, LinkIcon, Modal, PencilIcon } from './ui';
 import './InviteModal.css';
 
 interface InviteModalProps {
@@ -51,7 +51,8 @@ const copyTextToClipboard = async (text: string): Promise<boolean> => {
 const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose }) => {
   const [editorLink, setEditorLink] = useState('');
   const [viewerLink, setViewerLink] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [generatingRole, setGeneratingRole] = useState<'editor' | 'viewer' | null>(null);
+  const [generateError, setGenerateError] = useState<string | null>(null);
   const [copied, setCopied] = useState<'editor' | 'viewer' | null>(null);
   const [copyingRole, setCopyingRole] = useState<'editor' | 'viewer' | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -66,7 +67,11 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
   }, []);
 
   const generateInvite = async (role: 'editor' | 'viewer') => {
-    setLoading(true);
+    if (generatingRole !== null) return;
+    setGeneratingRole(role);
+    setGenerateError(null);
+    setCopyError(null);
+
     try {
       const apiHost = getApiHost();
       const res = await fetch(`${apiHost}/api/boards/invite/create`, {
@@ -84,12 +89,12 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
         if (role === 'editor') setEditorLink(url);
         else setViewerLink(url);
       } else {
-        alert('招待リンクの生成に失敗しました。');
+        setGenerateError('招待リンクの生成に失敗しました。時間をおいてもう一度お試しください。');
       }
-    } catch (e) {
-      alert('通信エラーが発生しました。');
+    } catch {
+      setGenerateError('通信エラーが発生しました。接続状態を確認してもう一度お試しください。');
     } finally {
-      setLoading(false);
+      setGeneratingRole(null);
     }
   };
 
@@ -97,6 +102,7 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
     if (copyingRole !== null) return;
     setCopyingRole(key);
     setCopyError(null);
+    setGenerateError(null);
     const roleLabel = key === 'editor' ? '編集者用招待リンク' : '閲覧者用招待リンク';
 
     try {
@@ -119,13 +125,15 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
     }
   };
 
+  const feedbackError = generateError || copyError;
+
   return (
     <Modal
       open
       onClose={onClose}
       title={
         <span className="invite-modal-title">
-          <span aria-hidden="true">🔗</span>
+          <LinkIcon size={20} />
           <span>招待リンクを共有</span>
         </span>
       }
@@ -139,13 +147,13 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
         招待リンクを生成して相手に送ることで、プライベートボードに参加させることができます。
       </p>
 
-      {copyError && (
+      {feedbackError && (
         <p className="invite-feedback invite-feedback--error" role="alert" aria-live="assertive">
           <span className="invite-feedback-prefix">エラー：</span>
-          <span>{copyError}</span>
+          <span>{feedbackError}</span>
         </p>
       )}
-      {!copyError && copied && (
+      {!feedbackError && copied && (
         <p className="invite-feedback invite-feedback--success" role="status" aria-live="polite">
           <span className="invite-feedback-prefix">完了：</span>
           <span>{copied === 'editor' ? '編集者用招待リンク' : '閲覧者用招待リンク'}をコピーしました。</span>
@@ -155,7 +163,10 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
       {/* 編集者招待 */}
       <section className="invite-section invite-section--editor">
         <div className="invite-role-header">
-          <span className="invite-role-badge invite-role-badge--editor">✏️ 編集者招待</span>
+          <span className="invite-role-badge invite-role-badge--editor">
+            <PencilIcon size={15} />
+            <span>編集者招待</span>
+          </span>
           <small>描画・編集ができます</small>
         </div>
         {editorLink ? (
@@ -174,7 +185,16 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
               onClick={() => copyLink(editorLink, 'editor')}
               disabled={copyingRole !== null}
             >
-              {copied === 'editor' ? '✓ コピー済み' : 'コピー'}
+              {copyingRole === 'editor' ? (
+                'コピー中…'
+              ) : copied === 'editor' ? (
+                <>
+                  <CheckIcon size={15} />
+                  <span>コピー済み</span>
+                </>
+              ) : (
+                'コピー'
+              )}
             </Button>
           </div>
         ) : (
@@ -182,9 +202,10 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
             variant="ghost"
             className="generate-btn editor-btn"
             onClick={() => generateInvite('editor')}
-            disabled={loading}
+            disabled={generatingRole !== null}
           >
-            ✏️ 編集者用リンクを生成
+            <PencilIcon size={16} />
+            <span>{generatingRole === 'editor' ? '生成中…' : '編集者用リンクを生成'}</span>
           </Button>
         )}
       </section>
@@ -192,7 +213,10 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
       {/* 閲覧者招待 */}
       <section className="invite-section invite-section--viewer">
         <div className="invite-role-header">
-          <span className="invite-role-badge invite-role-badge--viewer">👁 閲覧者招待</span>
+          <span className="invite-role-badge invite-role-badge--viewer">
+            <EyeIcon size={15} />
+            <span>閲覧者招待</span>
+          </span>
           <small>閲覧のみ（描画不可）</small>
         </div>
         {viewerLink ? (
@@ -211,7 +235,16 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
               onClick={() => copyLink(viewerLink, 'viewer')}
               disabled={copyingRole !== null}
             >
-              {copied === 'viewer' ? '✓ コピー済み' : 'コピー'}
+              {copyingRole === 'viewer' ? (
+                'コピー中…'
+              ) : copied === 'viewer' ? (
+                <>
+                  <CheckIcon size={15} />
+                  <span>コピー済み</span>
+                </>
+              ) : (
+                'コピー'
+              )}
             </Button>
           </div>
         ) : (
@@ -219,15 +252,16 @@ const InviteModal: React.FC<InviteModalProps> = ({ boardId, accessToken, onClose
             variant="ghost"
             className="generate-btn viewer-btn"
             onClick={() => generateInvite('viewer')}
-            disabled={loading}
+            disabled={generatingRole !== null}
           >
-            👁 閲覧者用リンクを生成
+            <EyeIcon size={16} />
+            <span>{generatingRole === 'viewer' ? '生成中…' : '閲覧者用リンクを生成'}</span>
           </Button>
         )}
       </section>
 
       <p className="invite-note">
-        ⚠️ リンクを知っている人は誰でも参加できます。信頼できる相手にのみ共有してください。
+        <strong>注意：</strong>リンクを知っている人は誰でも参加できます。信頼できる相手にのみ共有してください。
       </p>
     </Modal>
   );

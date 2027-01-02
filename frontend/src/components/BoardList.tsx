@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { Board } from '../hooks/useBoardSelector';
-import { LockIcon, UnlockIcon } from './ui';
+import { ClearIcon, LockIcon, UnlockIcon } from './ui';
 
 export interface BoardListProps {
   boards: Board[];
@@ -133,7 +133,8 @@ const BoardList: React.FC<BoardListProps> = ({
                         onDeleteBoard(board.id, board.title);
                       }}
                     >
-                      削除
+                      <ClearIcon size={15} />
+                      <span>削除</span>
                     </button>
                   </div>
                 )}
