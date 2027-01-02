@@ -69,22 +69,24 @@ async function withFallbackGuestIdentityLock<T>(fn: () => Promise<T>): Promise<T
       }
     }
 
-    if (acquired) {
-      // API 通信が長引いた場合にロックが期限切れにならないよう定期的に TTL を延長する
-      heartbeatTimer = setInterval(() => {
-        try {
-          const current = readGuestLockLease()
-          if (current?.token === token) {
-            writeGuestLockLease(token, Date.now())
-          } else if (heartbeatTimer !== null) {
-            clearInterval(heartbeatTimer)
-            heartbeatTimer = null
-          }
-        } catch {
-          // ignore storage errors during heartbeat
-        }
-      }, GUEST_IDENTITY_LOCK_HEARTBEAT_MS)
+    if (!acquired) {
+      throw new Error('Failed to acquire guest identity lock within timeout')
     }
+
+    // API 通信が長引いた場合にロックが期限切れにならないよう定期的に TTL を延長する
+    heartbeatTimer = setInterval(() => {
+      try {
+        const current = readGuestLockLease()
+        if (current?.token === token) {
+          writeGuestLockLease(token, Date.now())
+        } else if (heartbeatTimer !== null) {
+          clearInterval(heartbeatTimer)
+          heartbeatTimer = null
+        }
+      } catch {
+        // ignore storage errors during heartbeat
+      }
+    }, GUEST_IDENTITY_LOCK_HEARTBEAT_MS)
 
     return await fn()
   } finally {
