@@ -44,5 +44,5 @@
 
   /* Layering */
   --z-tooltip: 1000;
-  --z-modal: 2000;
+  --z-modal: 4000;
 }
