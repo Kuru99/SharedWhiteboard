@@ -1,8 +1,9 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useBoardSelector } from '../hooks/useBoardSelector';
 import BoardCreateForm from './BoardCreateForm';
 import CreatedBoardInfo from './CreatedBoardInfo';
 import BoardList from './BoardList';
+import { Button, Modal } from './ui';
 import '../styles/BoardSelector.css';
 
 interface BoardSelectorProps {
@@ -30,6 +31,7 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
     newBoardVisibility,
     setNewBoardVisibility,
     loading,
+    isDeletingBoard,
     isCopyingPassword,
     feedback,
     createdBoardInfo,
@@ -47,6 +49,7 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
     onRoleUpdate,
   });
 
+  const [boardToDelete, setBoardToDelete] = useState<{ id: string; title: string } | null>(null);
   const lastHandledRequestRef = useRef(0);
 
   useEffect(() => {
@@ -57,6 +60,13 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
       }
     }
   }, [openCreateFormRequest, showCreateForm, toggleCreateForm]);
+
+  const handleConfirmDelete = async () => {
+    if (!boardToDelete || isDeletingBoard) return;
+    const target = boardToDelete;
+    await handleDeleteBoard(target.id, target.title);
+    setBoardToDelete(null);
+  };
 
   return (
     <div className="board-selector">
@@ -105,8 +115,42 @@ const BoardSelector: React.FC<BoardSelectorProps> = ({
         boards={boards}
         selectedBoardId={selectedBoardId}
         onSelectBoard={onBoardSelect}
-        onDeleteBoard={handleDeleteBoard}
+        onDeleteBoard={(boardId, boardTitle) => setBoardToDelete({ id: boardId, title: boardTitle })}
       />
+
+      <Modal
+        open={boardToDelete !== null}
+        onClose={() => {
+          if (!isDeletingBoard) setBoardToDelete(null);
+        }}
+        size="sm"
+        title="ボードの削除確認"
+        footer={
+          <div className="board-delete-confirm-actions">
+            <Button
+              variant="secondary"
+              onClick={() => setBoardToDelete(null)}
+              disabled={isDeletingBoard}
+            >
+              キャンセル
+            </Button>
+            <Button
+              variant="danger"
+              onClick={handleConfirmDelete}
+              disabled={isDeletingBoard}
+            >
+              {isDeletingBoard ? '削除中…' : '削除する'}
+            </Button>
+          </div>
+        }
+      >
+        <p className="board-delete-confirm-text">
+          「<strong>{boardToDelete?.title}</strong>」を削除します。
+        </p>
+        <p className="board-delete-confirm-warning">
+          この操作は取り消せません。本当に削除しますか？
+        </p>
+      </Modal>
     </div>
   );
 };

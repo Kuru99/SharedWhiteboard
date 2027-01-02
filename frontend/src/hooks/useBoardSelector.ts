@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getApiHost } from '../utils/appSession';
 
 export interface Board {
@@ -80,6 +80,8 @@ export const useBoardSelector = ({
   const [newBoardTitle, setNewBoardTitle] = useState('');
   const [newBoardVisibility, setNewBoardVisibility] = useState<'public' | 'private'>('public');
   const [loading, setLoading] = useState(false);
+  const [isDeletingBoard, setIsDeletingBoard] = useState(false);
+  const deletingBoardRef = useRef(false);
   const [isCopyingPassword, setIsCopyingPassword] = useState(false);
   const [feedback, setFeedback] = useState<BoardFeedback | null>(null);
   // 作成直後のパスワード表示
@@ -171,9 +173,10 @@ export const useBoardSelector = ({
     }
   };
 
-  const handleDeleteBoard = async (boardId: string, boardTitle: string) => {
-    if (!confirm(`「${boardTitle}」を削除します。この操作は取り消せません。よろしいですか？`)) return;
-
+  const handleDeleteBoard = async (boardId: string, boardTitle: string): Promise<boolean> => {
+    if (deletingBoardRef.current) return false;
+    deletingBoardRef.current = true;
+    setIsDeletingBoard(true);
     setFeedback(null);
     try {
       const apiHost = getApiHost();
@@ -202,6 +205,7 @@ export const useBoardSelector = ({
           type: 'success',
           message: `「${boardTitle}」を削除しました。`,
         });
+        return true;
       } else {
         const errorText = await response.text();
         console.error('Delete board failed:', response.status, errorText);
@@ -216,6 +220,7 @@ export const useBoardSelector = ({
             message: 'ボードを削除できませんでした。時間をおいてもう一度お試しください。',
           });
         }
+        return false;
       }
     } catch (error) {
       console.error('Failed to delete board:', error);
@@ -223,6 +228,10 @@ export const useBoardSelector = ({
         type: 'error',
         message: '通信エラーが発生しました。接続状態を確認してもう一度お試しください。',
       });
+      return false;
+    } finally {
+      deletingBoardRef.current = false;
+      setIsDeletingBoard(false);
     }
   };
 
@@ -274,6 +283,7 @@ export const useBoardSelector = ({
     newBoardVisibility,
     setNewBoardVisibility,
     loading,
+    isDeletingBoard,
     isCopyingPassword,
     feedback,
     createdBoardInfo,

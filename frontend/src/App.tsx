@@ -6,6 +6,7 @@ import InviteModal from './components/InviteModal'
 import AppHeader from './components/AppHeader'
 import WelcomeScreen from './components/WelcomeScreen'
 import AdminPage from './admin/AdminPage'
+import { CloseIcon } from './components/ui'
 import type { ConnectionStatus } from './types/whiteboard'
 import {
   type BoardVisibility,
@@ -16,6 +17,11 @@ import {
   joinPublicBoard,
 } from './utils/appSession'
 import './App.css'
+
+interface AppNotification {
+  type: 'success' | 'error'
+  message: string
+}
 
 const guestId = getOrCreateGuestId()
 
@@ -51,6 +57,7 @@ function WhiteboardApp() {
   const [currentRole, setCurrentRole] = useState<'editor' | 'viewer' | null>(null)
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus | null>(null)
   const [openCreateFormRequest, setOpenCreateFormRequest] = useState(0)
+  const [notification, setNotification] = useState<AppNotification | null>(null)
   const sidebarRef = useRef<HTMLElement>(null)
   const prevSidebarOpenRef = useRef(sidebarOpen)
 
@@ -167,12 +174,22 @@ function WhiteboardApp() {
           setSelectedBoardTitle(data.board.title || '')
           setSelectedBoardVisibility(data.board.visibility === 'private' ? 'private' : 'public')
           setSidebarOpen(false)
-          alert(`「${data.board.title}」に${data.role === 'editor' ? '編集者' : '閲覧者'}として参加しました！`)
+          setNotification({
+            type: 'success',
+            message: `「${data.board.title}」に${data.role === 'editor' ? '編集者' : '閲覧者'}として参加しました！`,
+          })
         } else {
-          alert('招待リンクが無効または期限切れです。')
+          setNotification({
+            type: 'error',
+            message: '招待リンクが無効または期限切れです。',
+          })
         }
       } catch (e) {
         console.error('Invite use error:', e)
+        setNotification({
+          type: 'error',
+          message: '招待リンクの処理中に通信エラーが発生しました。もう一度お試しください。',
+        })
       } finally {
         setPendingInviteToken(null)
       }
@@ -206,7 +223,10 @@ function WhiteboardApp() {
         setCurrentRole(session.role)
       } catch (e) {
         console.error('Failed to join public board:', e)
-        alert('ボードへの接続準備に失敗しました。もう一度お試しください。')
+        setNotification({
+          type: 'error',
+          message: 'ボードへの接続準備に失敗しました。もう一度お試しください。',
+        })
         return
       }
     }
@@ -359,6 +379,30 @@ function WhiteboardApp() {
           accessToken={getAccessToken(inviteModalBoardId)}
           onClose={() => setInviteModalBoardId(null)}
         />
+      )}
+
+      {/* アプリ通知 */}
+      {notification && (
+        <div
+          className={`app-notification app-notification--${notification.type}`}
+          role={notification.type === 'error' ? 'alert' : 'status'}
+          aria-live={notification.type === 'error' ? 'assertive' : 'polite'}
+        >
+          <span className="app-notification__body">
+            <span className="app-notification__prefix">
+              {notification.type === 'error' ? 'エラー：' : '完了：'}
+            </span>
+            <span>{notification.message}</span>
+          </span>
+          <button
+            type="button"
+            className="app-notification__close"
+            onClick={() => setNotification(null)}
+            aria-label="通知を閉じる"
+          >
+            <CloseIcon size={16} />
+          </button>
+        </div>
       )}
     </div>
   )

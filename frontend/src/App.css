@@ -615,6 +615,84 @@ main {
   }
 }
 
+.app-notification {
+  position: fixed;
+  top: 68px;
+  right: var(--space-4);
+  z-index: 2500;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  width: min(420px, calc(100vw - var(--space-8)));
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}
+
+.app-notification--success {
+  border-color: var(--color-primary);
+  background: var(--color-primary-light);
+  color: var(--color-text-primary);
+}
+
+.app-notification--error {
+  border-color: var(--color-danger);
+  background: var(--color-danger-light);
+  color: var(--color-danger-hover);
+}
+
+.app-notification__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.app-notification__prefix {
+  font-weight: 700;
+}
+
+.app-notification__close {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin: -4px -6px -4px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--transition-fast);
+}
+
+.app-notification__close:hover {
+  background: rgb(41 45 42 / 8%);
+}
+
+.app-notification__close:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+@media (max-width: 600px) {
+  .app-notification {
+    top: max(var(--space-2), env(safe-area-inset-top));
+    right: var(--space-3);
+    left: var(--space-3);
+    width: auto;
+    padding: var(--space-3);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
